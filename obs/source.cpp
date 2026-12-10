@@ -1,8 +1,12 @@
-#include "doc2obs.h"
+#include "panel-api.hpp"
 #include <cstring>
+#include <filesystem>
+#include <limits>
 #include <mutex>
 #include <obs-module.h>
 #include <string>
+#include <vector>
+#include <windows.h>
 OBS_DECLARE_MODULE()
 MODULE_EXPORT const char *obs_module_description(void)
 {
@@ -14,6 +18,10 @@ struct Source
     std::mutex lock;
     std::string path;
     int width = 0, height = 0, fps = 0;
+    uint64_t generation = 0;
+    bool failed = false;
+    int last_request = 0, completed_request = 0;
+    std::vector<uint8_t> image;
     doc_session *session = nullptr;
     explicit Source(obs_source_t *s) : source(s)
     {
@@ -48,6 +56,11 @@ static void audio(void *data, const doc_audio *audio)
 static void event(void *data, const char *kind, const char *payload)
 {
     auto *s = static_cast<Source *>(data);
+    if (!strcmp(kind, "error"))
+    {
+        std::lock_guard guard(s->lock);
+        s->failed = true;
+    }
     if (!strcmp(kind, "media"))
     {
         calldata_t cd{};
@@ -69,6 +82,10 @@ static void update(void *data, obs_data_t *settings)
         std::lock_guard guard(s->lock);
         if (s->path == path && s->width == w && s->height == h && s->fps == fps)
             return;
+        ++s->generation;
+        s->failed = false;
+        s->completed_request = 0;
+        s->image.clear();
         s->path = path;
         s->width = w;
         s->height = h;
@@ -82,6 +99,14 @@ static void update(void *data, obs_data_t *settings)
     doc_callbacks cb{};
     cb.size = sizeof cb;
     cb.user = s;
+    cb.image = [](void *data, int id, const uint8_t *png, uint32_t size) {
+        auto *s = static_cast<Source *>(data);
+        std::lock_guard guard(s->lock);
+        s->image.clear();
+        if (size)
+            s->image.assign(png, png + size);
+        s->completed_request = id;
+    };
     cb.video = video;
     cb.audio = audio;
     cb.event = event;
@@ -180,4 +205,95 @@ bool obs_module_load()
     };
     obs_register_source(&i);
     return true;
+}
+
+static Source *instance(obs_source_t *source)
+{
+    return static_cast<Source *>(obs_obj_get_data(source));
+}
+static const PanelApi panel_api{
+    [](obs_source_t *source) -> PanelState {
+        auto *s = instance(source);
+        if (!s)
+            return {};
+        std::lock_guard guard(s->lock);
+        return {doc_get_state(s->session), s->generation, !s->path.empty(),
+                s->failed || (!s->path.empty() && !s->session)};
+    },
+    [](obs_source_t *source, uint64_t generation, Navigation action, int page) {
+        auto *s = instance(source);
+        if (!s)
+            return;
+        std::lock_guard guard(s->lock);
+        if (s->generation != generation)
+            return;
+        switch (action)
+        {
+        case Navigation::previous:
+            doc_prev_step(s->session);
+            break;
+        case Navigation::next:
+            doc_next_step(s->session);
+            break;
+        case Navigation::jump:
+            doc_goto(s->session, page, 0);
+            break;
+        }
+    },
+    [](obs_source_t *source, uint64_t generation, int page) {
+        auto *s = instance(source);
+        if (!s)
+            return 0;
+        std::lock_guard guard(s->lock);
+        if (s->generation != generation)
+            return 0;
+        int id = s->last_request == std::numeric_limits<int>::max() ? 1 : s->last_request + 1;
+        if (!doc_page_image(s->session, id, page, -1, 288, 162))
+            return 0;
+        s->last_request = id;
+        s->completed_request = 0;
+        return id;
+    },
+    [](obs_source_t *source, int request, void *context, void (*copy)(void *, const uint8_t *, size_t)) {
+        auto *s = instance(source);
+        if (!s)
+            return false;
+        std::vector<uint8_t> png;
+        {
+            std::lock_guard guard(s->lock);
+            if (s->completed_request != request)
+                return false;
+            s->completed_request = 0;
+            png.swap(s->image);
+        }
+        copy(context, png.data(), png.size());
+        return true;
+    }};
+static HMODULE panel_module;
+void obs_module_post_load()
+{
+    const bool debug_qt = GetModuleHandleW(L"Qt6Widgetsd.dll") != nullptr;
+    if (!debug_qt && !GetModuleHandleW(L"Qt6Widgets.dll"))
+        return;
+    const auto path = std::filesystem::u8path(obs_get_module_data_path(obs_current_module())) /
+                      (debug_qt ? L"doc2obs-paneld.dll" : L"doc2obs-panel.dll");
+    panel_module = LoadLibraryW(path.c_str());
+    if (!panel_module)
+    {
+        blog(LOG_WARNING, "[doc2obs] Could not load document controls (%lu)", GetLastError());
+        return;
+    }
+    auto init = reinterpret_cast<void (*)(const PanelApi *)>(GetProcAddress(panel_module, "install_document_panel"));
+    if (init)
+        init(&panel_api);
+}
+void obs_module_unload()
+{
+    if (!panel_module)
+        return;
+    auto finish = reinterpret_cast<void (*)()>(GetProcAddress(panel_module, "remove_document_panel"));
+    if (finish)
+        finish();
+    FreeLibrary(panel_module);
+    panel_module = nullptr;
 }

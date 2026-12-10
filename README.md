@@ -10,7 +10,11 @@ Windows x64 本地文档播放 SDK 和 OBS Studio 输入源。C++ SDK 导出 C A
 .\install-obs.ps1 -ObsDirectory 'C:\Program Files\obs-studio'
 ```
 
-打开 OBS，在“来源”下点击 **+ → 本地文档 (doc2obs)**，选择本地文档。可配置画布尺寸和帧率，在源属性中单步前进、后退或跳到指定页。设置中的快捷键按源实例绑定。右击源并打开“交互”，可以触发幻灯片内可点击的形状、声音或视频。声音进入该源的 OBS 混音通道。媒体通知也通过源信号 `document_media(string json)` 发出。
+打开 OBS，在“来源”下点击 **+ → 本地文档 (doc2obs)**，在属性中选择文档并设置尺寸、帧率。单击来源列表里的文档源，预览下方的来源工具栏会显示 **上一步、下一步、当前页 / 总页数、目标页码、跳转、缩略图**。上一步和下一步遵循 PPT 动画步骤。将鼠标停在页码上可查看本页步骤。
+
+第一次选中文档时，右侧会出现 **文档缩略图**。点击缩略图即可跳页，高亮跟随当前页。面板可以拖动，也可以从 **停靠窗口 → 文档缩略图** 再次打开。关闭来源工具栏时，面板内也提供播放控件。每次只控制一个选中的文档源；工作室模式跟随预览场景。翻页和选页均在主界面完成。需要点击课件里的形状或嵌入视频时，右击来源打开“交互”。
+
+设置中的快捷键按源实例绑定。声音进入该源的 OBS 混音通道，源信号 `document_media(string json)` 提供媒体事件。
 
 | 输入 | 播放能力与依赖 |
 |---|---|
@@ -58,7 +62,14 @@ cmake --build build --config Release
 cmake --install build --config Release --prefix dist
 ```
 
-`OBS_BUILD_DIR` 默认指向 OBS 源码树中的 build_x64。若 OBS 只生成过 Debug 导入库，可传 `-DOBS_LIBRARY=D:/code/github/obs-studio/build_x64/libobs/Debug/obs.lib`。首次检出需要具有两个私有仓库的读取权限。发布包可以独立于源码目录移动。
+`OBS_BUILD_DIR` 默认指向 OBS 源码树中的 build_x64。若 OBS 只生成过 Debug 导入库，可传 `-DOBS_LIBRARY=D:/code/github/obs-studio/build_x64/libobs/Debug/obs.lib`。面板使用与 OBS 宿主对应的 Qt 6 Widgets。CMake 从 OBS 缓存取得 Qt6_DIR；如需覆盖前端导入库，指定 OBS_FRONTEND_LIBRARY 指向 obs-frontend-api.lib。Release 生成 doc2obs-panel.dll。为 Debug OBS 构建时，使用同一 Qt 开发包生成 Debug 面板，并将它加入相同发行目录：
+
+```powershell
+cmake --build build --config Debug --target doc2obs-panel
+cmake --install build --config Debug --component Panel --prefix dist
+```
+
+源码版本适配本机 OBS Studio 32.0.2 的来源工具栏布局；停靠面板通过 OBS 前端 API 注册。首次检出需要具有两个私有仓库的读取权限。发布包可以独立于源码目录移动。
 
 ## 回归验证
 
