@@ -1,0 +1,70 @@
+# doc2obs
+
+Windows x64 本地文档播放 SDK 和 OBS Studio 输入源。C++ SDK 导出 C ABI，独立程序和 OBS 插件共用相同的播放会话。文档转换复用固定版本的 doc2h5，CEF 独立进程负责离屏渲染。逐帧输出使用共享内存 BGRA，文档音频通过 PCM 回调进入宿主。
+
+## 使用 Windows 包
+
+解压整个发布包。退出 OBS 后，在解压目录中运行以下命令，路径替换为自己的 OBS 安装目录。程序目录受系统保护时需要有写入权限。
+
+```powershell
+.\install-obs.ps1 -ObsDirectory 'C:\Program Files\obs-studio'
+```
+
+打开 OBS，在“来源”下点击 **+ → 本地文档 (doc2obs)**，选择本地文档。可配置画布尺寸和帧率，在源属性中单步前进、后退或跳到指定页。设置中的快捷键按源实例绑定。右击源并打开“交互”，可以触发幻灯片内可点击的形状、声音或视频。声音进入该源的 OBS 混音通道。媒体通知也通过源信号 `document_media(string json)` 发出。
+
+| 输入 | 播放能力与依赖 |
+|---|---|
+| PPTX、PPSX、POTX | 动画步进、切换、触发器、嵌入音视频。支持程度随 doc2h5 的解析能力及 CEF 编解码器而定 |
+| PPT、PPS、ODP | LibreOffice 先转换为 PPTX。旧格式转换可能改变效果，遗失的外链媒体需要源文件配套资源 |
+| PDF | 按页渲染，支持逐页图、缩略图、跳转 |
+| DOC、DOCX、ODT、RTF | LibreOffice 排版为 PDF 后按页渲染 |
+
+Word 和 PDF 走静态页面模式，其附件及富媒体对象的交互播放尚未实现。外部网络媒体默认关闭。安装 LibreOffice 后由转换器检测，也可设置 `DOC2H5_SOFFICE` 指向 soffice.exe。旧媒体转码需要 FFmpeg，可通过 PATH 或 `DOC2H5_FFMPEG` 提供。Windows 包包含转换用 Node 运行时。中文课件的分页和字体回退取决于转换机器安装的字体，转换告警通过 SDK 回调及 OBS 日志提供。
+
+## 独立 C/C++ 使用
+
+包含 `sdk/include/doc2obs.h`，链接 `sdk/lib/doc2obs-sdk.lib`，将 `sdk/bin/doc2obs-sdk.dll` 放到宿主可加载的位置。打开时传入解压包内的 `data/obs-plugins/doc2obs` 和文档的 UTF-8 路径。也可直接打开此版本转换器生成的 `stage.html`，跳过原始文件转换。下面的交互示例支持 next、prev、goto N、image N、quit。
+
+```powershell
+.\sdk\bin\doc2obs-demo.exe .\data\obs-plugins\doc2obs 'D:\课件\示例.pptx'
+```
+
+| 接口 | 约定 |
+|---|---|
+| doc_open / doc_close | 异步打开。关闭时停止会话和子进程，等待正在执行的回调结束。从宿主控制线程关闭 |
+| doc_get_state | 返回当前页、总页数、已完成步骤、本页步骤总数、末尾标志。页码从 1 开始，未就绪时为 0 |
+| doc_next_step / doc_prev_step / doc_next_page | 分别按步骤或整页导航。顺序播放跳过隐藏页，显式跳转保留原始页码 |
+| doc_goto / doc_click | 跳到指定页及动画步，或传入源画布像素坐标触发交互。步骤从 0 开始，播放器将超出本页步骤数的值限制到最后一步 |
+| doc_page_image | 按页码、步骤和尺寸异步取得 PNG。步骤 -1 表示最终状态。缩略图使用较小的尺寸。每个会话同时受理一个图片请求，返回 0 表示未受理 |
+| video / audio 回调 | 画面变化时返回 BGRA、步幅和尺寸。音频为双声道交错 float32，附实际采样率、样本帧数。两者时间戳使用 Windows QPC 纳秒时基 |
+| state / event / image 回调 | 播放器状态变化、加载阶段、转换进度、告警、错误、媒体事件和请求的图片。媒体 JSON 提供对象 ID、原始页码、类型、动作及媒体时间（秒） |
+
+同一会话的回调在 SDK 线程串行触发。回调内的数据指针在返回前有效，异步使用时请复制。慢消费者会占用音视频交付线程。视频提供三块共享缓存，可丢弃中间帧并重绘最新画面。多媒体对象的事件分别发送，PCM 为该会话的混音。导航函数返回 1 表示请求进入队列，实际完成以 state 回调为准。先停止宿主对句柄的并发调用，再调用 doc_close。
+
+缓存位于 Windows 临时目录的 `doc2obs-cache`，以文件内容、文件名及适配版本生成键。可在关闭会话后清理该目录。更换系统字体或 LibreOffice 后如需重新排版，可清理相应缓存。
+
+## 从源码构建
+
+准备 Node.js 24.12 或更高版本、CMake、Visual Studio C++ x64 工具链和 Windows SDK。原生渲染器当前适配 **CEF 6533 / Chromium 127** 的 Windows x64 二进制包及 Release 静态运行库版本的 libcef_dll_wrapper。可使用同级已构建的 OBS 源码树及其 .deps。若构建独立 SDK，可用 `-DBUILD_OBS_PLUGIN=OFF`，同时显式提供 `CEF_ROOT` 和 `CEF_WRAPPER`。
+
+```powershell
+git clone --recurse-submodules https://github.com/dinjufen/doc2obs.git
+cd doc2obs
+npm ci
+npm run setup
+node scripts/bundle.mjs stage/runtime
+cmake -S . -B build -A x64 -DOBS_SOURCE_DIR=D:/code/github/obs-studio
+cmake --build build --config Release
+cmake --install build --config Release --prefix dist
+```
+
+`OBS_BUILD_DIR` 默认指向 OBS 源码树中的 build_x64。若 OBS 只生成过 Debug 导入库，可传 `-DOBS_LIBRARY=D:/code/github/obs-studio/build_x64/libobs/Debug/obs.lib`。首次检出需要具有两个私有仓库的读取权限。发布包可以独立于源码目录移动。
+
+## 回归验证
+
+```powershell
+node scripts/make-media-fixture.mjs with-audio.pptx
+.\dist\sdk\bin\doc2obs-demo.exe .\dist\data\obs-plugins\doc2obs with-audio.pptx --media-test
+```
+
+测试用 PPTX 有五页，第二页含五次点击动画，末页嵌入带 440 Hz 音轨的视频。测试逐项验证真实画面、指定页跳转、独立取图、同页步进、媒体事件和非零 PCM。图片会写入当前目录。可在生成文件时传 `--audio-only` 改用嵌入音频对象。对于普通文档，示例的 `--self-test` 检查分页和静态图。Node.js SDK 留待原生接口稳定后再封装。

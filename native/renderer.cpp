@@ -1,0 +1,395 @@
+#include "doc2obs.h"
+#include "include/cef_app.h"
+#include "include/cef_devtools_message_observer.h"
+#include "include/cef_parser.h"
+#include "include/cef_sandbox_win.h"
+#include "wire.hpp"
+#include <chrono>
+#include <mutex>
+#include <shellapi.h>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace
+{
+std::mutex output_mutex;
+void packet(unsigned type, const void *data, size_t size, const void *more = nullptr, size_t extra = 0)
+{
+    wire::Header header{type, uint32_t(size + extra)};
+    std::lock_guard lock(output_mutex);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    wire::write_all(out, &header, sizeof header);
+    wire::write_all(out, data, size);
+    wire::write_all(out, more, extra);
+}
+void message(char type, const std::string &text)
+{
+    packet(type, text.data(), text.size());
+}
+
+class Bridge final : public CefV8Handler
+{
+    bool Execute(const CefString &, CefRefPtr<CefV8Value>, const CefV8ValueList &args, CefRefPtr<CefV8Value> &,
+                 CefString &) override
+    {
+        if (args.size() != 2 || !args[0]->IsString() || !args[1]->IsString())
+            return false;
+        auto msg = CefProcessMessage::Create("doc2obs");
+        auto values = msg->GetArgumentList();
+        values->SetString(0, args[0]->GetStringValue());
+        values->SetString(1, args[1]->GetStringValue());
+        CefV8Context::GetCurrentContext()->GetFrame()->SendProcessMessage(PID_BROWSER, msg);
+        return true;
+    }
+    IMPLEMENT_REFCOUNTING(Bridge);
+};
+class App final : public CefApp, public CefRenderProcessHandler
+{
+    CefRefPtr<CefRenderProcessHandler> GetRenderProcessHandler() override
+    {
+        return this;
+    }
+    void OnBeforeCommandLineProcessing(const CefString &, CefRefPtr<CefCommandLine> cmd) override
+    {
+        cmd->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        cmd->AppendSwitch("disable-background-networking");
+        cmd->AppendSwitch("disable-gpu"); // CPU off-screen frames are shared with native callers.
+    }
+    void OnContextCreated(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefV8Context> ctx) override
+    {
+        if (frame->IsMain())
+            ctx->GetGlobal()->SetValue("doc2obsEvent", CefV8Value::CreateFunction("doc2obsEvent", new Bridge),
+                                       V8_PROPERTY_ATTRIBUTE_READONLY);
+    }
+    IMPLEMENT_REFCOUNTING(App);
+};
+class Client final : public CefClient,
+                     public CefRenderHandler,
+                     public CefLifeSpanHandler,
+                     public CefRequestHandler,
+                     public CefAudioHandler,
+                     public CefDevToolsMessageObserver,
+                     public CefLoadHandler
+{
+  public:
+    int w, h, fps, id;
+    void *mapping;
+    std::string url;
+    CefRefPtr<CefBrowser> browser;
+    CefRefPtr<CefRegistration> observer;
+    bool ended = false, repaint = false, ready = false;
+    int channels = 0, rate = 0, screenshotCall = 0;
+    int64_t epochOffset;
+    Client(int w, int h, int fps, int id, void *map, std::string url)
+        : w(w), h(h), fps(fps), id(id), mapping(map), url(std::move(url))
+    {
+        using namespace std::chrono;
+        epochOffset = int64_t(wire::now()) - duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
+    }
+    bool open()
+    {
+        CefWindowInfo win;
+        win.SetAsWindowless(nullptr);
+        CefBrowserSettings settings;
+        settings.windowless_frame_rate = fps;
+        return CefBrowserHost::CreateBrowser(win, this, url, settings, nullptr, nullptr);
+    }
+    CefRefPtr<CefRenderHandler> GetRenderHandler() override
+    {
+        return this;
+    }
+    CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override
+    {
+        return this;
+    }
+    CefRefPtr<CefRequestHandler> GetRequestHandler() override
+    {
+        return this;
+    }
+    CefRefPtr<CefAudioHandler> GetAudioHandler() override
+    {
+        return this;
+    }
+    CefRefPtr<CefLoadHandler> GetLoadHandler() override
+    {
+        return this;
+    }
+    bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> req, bool,
+                        bool) override
+    {
+        return !frame->IsMain() || req->GetURL().ToString() != url;
+    }
+    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, const CefString &, const CefString &,
+                       CefLifeSpanHandler::WindowOpenDisposition, bool, const CefPopupFeatures &, CefWindowInfo &,
+                       CefRefPtr<CefClient> &, CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &, bool *) override
+    {
+        return true;
+    }
+    void OnAfterCreated(CefRefPtr<CefBrowser> b) override
+    {
+        browser = b;
+        if (id)
+            observer = b->GetHost()->AddDevToolsMessageObserver(this);
+    }
+    void OnBeforeClose(CefRefPtr<CefBrowser>) override
+    {
+        observer = nullptr;
+        browser = nullptr;
+        ended = true;
+    }
+    void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, ErrorCode code, const CefString &reason,
+                     const CefString &) override
+    {
+        if (code == ERR_ABORTED)
+            return;
+        message('E', reason.ToString());
+        if (id)
+            imageResult({});
+    }
+    void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override
+    {
+        rect = CefRect(0, 0, w, h);
+    }
+    void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &, const void *bgra, int width,
+                 int height) override
+    {
+        if (id || !ready || type != PET_VIEW || width != w || height != h)
+            return;
+        for (unsigned i = 0; i < wire::slots; i++)
+        {
+            auto slot = wire::slot(mapping, i, w, h);
+            if (InterlockedCompareExchange(&slot->busy, 1, 0))
+                continue;
+            memcpy(slot + 1, bgra, size_t(w) * h * 4);
+            MemoryBarrier();
+            wire::Frame frame{i, w, h, wire::now()};
+            packet('V', &frame, sizeof frame);
+            repaint = false;
+            return;
+        }
+        repaint = true;
+    }
+    bool GetAudioParameters(CefRefPtr<CefBrowser>, CefAudioParameters &p) override
+    {
+        p.channel_layout = CEF_CHANNEL_LAYOUT_STEREO;
+        p.sample_rate = 48000;
+        p.frames_per_buffer = 1024;
+        return true;
+    }
+    void OnAudioStreamStarted(CefRefPtr<CefBrowser>, const CefAudioParameters &p, int count) override
+    {
+        channels = count;
+        rate = p.sample_rate;
+    }
+    void OnAudioStreamPacket(CefRefPtr<CefBrowser>, const float **planes, int frames, int64_t pts) override
+    {
+        if (id || channels != 2)
+            return;
+        std::vector<float> block(size_t(frames) * 2);
+        for (int i = 0; i < frames; i++)
+        {
+            block[2 * i] = planes[0][i];
+            block[2 * i + 1] = planes[1][i];
+        }
+        wire::Sound sound{frames, channels, rate, uint64_t(epochOffset + pts * 1000000)};
+        packet('A', &sound, sizeof sound, block.data(), block.size() * sizeof(float));
+    }
+    void OnAudioStreamStopped(CefRefPtr<CefBrowser>) override
+    {
+    }
+    void OnAudioStreamError(CefRefPtr<CefBrowser>, const CefString &err) override
+    {
+        message('E', err.ToString());
+    }
+    bool OnProcessMessageReceived(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> frame, CefProcessId source,
+                                  CefRefPtr<CefProcessMessage> msg) override
+    {
+        if (source != PID_RENDERER || !frame->IsMain() || msg->GetName() != "doc2obs")
+            return false;
+        auto args = msg->GetArgumentList();
+        auto name = args->GetString(0).ToString();
+        auto value = args->GetString(1);
+        if (name == "snapshot" && id)
+        {
+            auto params = CefDictionaryValue::Create();
+            params->SetString("format", "png");
+            screenshotCall = b->GetHost()->ExecuteDevToolsMethod(0, "Page.captureScreenshot", params);
+            if (!screenshotCall)
+                imageResult({});
+        }
+        else if (name == "state" && !id)
+        {
+            auto parsed = CefParseJSON(value, JSON_PARSER_RFC);
+            if (parsed && parsed->GetType() == VTYPE_LIST)
+            {
+                auto l = parsed->GetList();
+                doc_state s{l->GetInt(0), l->GetInt(1), l->GetInt(2), l->GetInt(3), l->GetInt(4)};
+                packet('S', &s, sizeof s);
+                if (!ready)
+                {
+                    ready = true;
+                    b->GetHost()->Invalidate(PET_VIEW);
+                }
+            }
+        }
+        else if (name == "media" && !id)
+            message('M', value.ToString());
+        else if (name == "error")
+        {
+            message('E', value.ToString());
+            if (id)
+                imageResult({});
+        }
+        else if (name == "warning")
+            message('W', value.ToString());
+        return true;
+    }
+    void imageResult(const std::vector<char> &png)
+    {
+        packet('I', &id, sizeof id, png.data(), png.size());
+    }
+    void OnDevToolsMethodResult(CefRefPtr<CefBrowser>, int call, bool success, const void *result, size_t size) override
+    {
+        if (call != screenshotCall)
+            return;
+        std::vector<char> png;
+        if (success)
+        {
+            auto json = CefParseJSON(std::string(static_cast<const char *>(result), size), JSON_PARSER_RFC);
+            if (json && json->GetType() == VTYPE_DICTIONARY)
+            {
+                auto bytes = CefBase64Decode(json->GetDictionary()->GetString("data"));
+                if (bytes)
+                {
+                    png.resize(bytes->GetSize());
+                    bytes->GetData(png.data(), png.size(), 0);
+                }
+            }
+        }
+        imageResult(png);
+    }
+    IMPLEMENT_REFCOUNTING(Client);
+};
+void runCommand(const std::string &line, CefRefPtr<Client> live, CefRefPtr<Client> &preview)
+{
+    std::istringstream in(line);
+    std::string op;
+    in >> op;
+    if (!live->browser)
+        return;
+    if (op == "image")
+    {
+        int id, page, step, w, h;
+        if (!(in >> id >> page >> step >> w >> h))
+            return;
+        // Reuse a dedicated preview browser so navigation never interrupts live playback.
+        auto url = live->url + "?image=" + std::to_string(wire::now()) + "#page=" + std::to_string(page) +
+                   "&step=" + std::to_string(step);
+        if (preview && preview->browser)
+        {
+            preview->id = id;
+            preview->w = w;
+            preview->h = h;
+
+            preview->browser->GetHost()->WasResized();
+            auto js="window.previewPage("+std::to_string(page)+","+std::to_string(step)+")";
+            preview->browser->GetMainFrame()->ExecuteJavaScript(js,preview->url,0);
+            return;
+        }
+        preview = new Client(w, h, 30, id, nullptr, url);
+        if (!preview->open())
+            preview->imageResult({});
+    }
+    else if (op == "click")
+    {
+        CefMouseEvent e;
+        if (!(in >> e.x >> e.y))
+            return;
+        auto host = live->browser->GetHost();
+        host->SendMouseClickEvent(e, MBT_LEFT, false, 1);
+        host->SendMouseClickEvent(e, MBT_LEFT, true, 1);
+    }
+    else if (op == "next" || op == "prev" || op == "page" || op == "goto")
+    {
+        int page = 0, step = 0;
+        if (op == "goto" && !(in >> page >> step))
+            return;
+        auto js = "window.documentControl('" + op + "'," + std::to_string(page) + "," + std::to_string(step) + ")";
+        live->browser->GetMainFrame()->ExecuteJavaScript(js, live->url, 0);
+    }
+}
+} // namespace
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
+{
+    CefMainArgs args(instance);
+    CefScopedSandboxInfo sandbox;
+    CefRefPtr<App> app = new App;
+    int exitCode = CefExecuteProcess(args, app, sandbox.sandbox_info());
+    if (exitCode >= 0)
+        return exitCode;
+    int argc = 0;
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argc != 7)
+        return 2;
+    CefSettings settings;
+    settings.windowless_rendering_enabled = true;
+    settings.log_severity = LOGSEVERITY_WARNING;
+    CefString(&settings.root_cache_path) = argv[6];
+    CefString(&settings.log_file) = std::wstring(argv[6]) + L".log";
+    int w = _wtoi(argv[3]), h = _wtoi(argv[4]), fps = _wtoi(argv[5]);
+    auto map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, argv[2]);
+    if (!map)
+        return 3;
+    auto view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!view)
+        return 3;
+    std::string url = CefString(argv[1]).ToString();
+    LocalFree(argv);
+    if (!CefInitialize(args, settings, app, sandbox.sandbox_info()))
+        return 4;
+    CefRefPtr<Client> live = new Client(w, h, fps, 0, view, url), preview;
+    if (!live->open())
+        return 5;
+    std::string input;
+    HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+    for (;;)
+    {
+        CefDoMessageLoopWork();
+        DWORD available = 0;
+        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr))
+            break;
+        if (available)
+        {
+            char bytes[4096];
+            DWORD n = 0;
+            if (!ReadFile(pipe, bytes, std::min<DWORD>(available, sizeof bytes), &n, nullptr))
+                break;
+            input.append(bytes, n);
+            size_t pos;
+            while ((pos = input.find('\n')) != std::string::npos)
+            {
+                runCommand(input.substr(0, pos), live, preview);
+                input.erase(0, pos + 1);
+            }
+        }
+        if (live->repaint && live->browser)
+            live->browser->GetHost()->Invalidate(PET_VIEW);
+        Sleep(2);
+    }
+    if (preview && preview->browser)
+        preview->browser->GetHost()->CloseBrowser(true);
+    if (live->browser)
+        live->browser->GetHost()->CloseBrowser(true);
+    while (!live->ended || (preview && preview->browser))
+    {
+        CefDoMessageLoopWork();
+        Sleep(1);
+    }
+    live = nullptr;
+    preview = nullptr;
+    CefShutdown();
+    UnmapViewOfFile(view);
+    CloseHandle(map);
+    return 0;
+}

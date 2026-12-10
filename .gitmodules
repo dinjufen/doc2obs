@@ -1,0 +1,3 @@
+[submodule "vendor/doc2h5"]
+	url = https://github.com/dinjufen/doc2h5.git
+	path = vendor/doc2h5

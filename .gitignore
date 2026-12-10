@@ -1,0 +1,5 @@
+node_modules/
+build*/
+stage/
+
+dist/

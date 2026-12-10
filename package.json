@@ -1,0 +1,12 @@
+{
+  "name": "doc2obs-converter-build",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "setup": "node scripts/setup.mjs"
+  },
+  "devDependencies": {
+    "pnpm": "10.0.0"
+  }
+}
