@@ -29,7 +29,15 @@ try {
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory("$work/layout", "$work/$base-portable.zip")
-    & $compiler "/DReleaseVersion=$version" "/DPluginFiles=$plugin" "/O$work" "$PSScriptRoot/windows-installer.iss"
+    # Older manual installs may already own these directories. Only remove them if empty.
+    $dirs = @(Get-ChildItem -LiteralPath $plugin.FullName -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)
+    $cleanup = foreach ($dir in $dirs) {
+        $relative = $dir.FullName.Substring($plugin.FullName.Length + 1)
+        'Type: dirifempty; Name: "{commonappdata}\obs-studio\plugins\doc2obs\' + $relative + '"'
+    }
+    $cleanup += 'Type: dirifempty; Name: "{commonappdata}\obs-studio\plugins\doc2obs"'
+    Set-Content -LiteralPath "$work/cleanup.iss" -Value $cleanup -Encoding UTF8
+    & $compiler "/DReleaseVersion=$version" "/DPluginFiles=$plugin" "/DCleanupFile=$work/cleanup.iss" "/O$work" "$PSScriptRoot/windows-installer.iss"
     if ($LASTEXITCODE) { throw "Installer compilation failed ($LASTEXITCODE)" }
     foreach ($name in $names) {
         Copy-Item -LiteralPath (Join-Path $work $name) -Destination $out

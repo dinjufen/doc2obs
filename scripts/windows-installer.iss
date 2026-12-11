@@ -23,3 +23,6 @@ Name: "{commonappdata}\obs-studio\plugins\doc2obs"
 
 [Files]
 Source: "{#PluginFiles}\*"; DestDir: "{commonappdata}\obs-studio\plugins\doc2obs"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[UninstallDelete]
+#include CleanupFile
