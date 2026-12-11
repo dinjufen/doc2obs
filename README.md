@@ -4,11 +4,11 @@ Windows x64 本地文档播放 SDK 和 OBS Studio 输入源。C++ SDK 导出 C A
 
 ## 使用 Windows 包
 
-解压整个发布包。退出 OBS 后，在解压目录中运行以下命令，路径替换为自己的 OBS 安装目录。程序目录受系统保护时需要有写入权限。
+在 [GitHub Releases](https://github.com/dinjufen/doc2obs/releases) 下载对应的 Windows x64 发布包。
 
-```powershell
-.\install-obs.ps1 -ObsDirectory 'C:\Program Files\obs-studio'
-```
+- **OBS 33 正式安装版**：退出 OBS，双击 `doc2obs-0.2.1-windows-x64-Setup.exe`。插件安装到 `%ProgramData%\obs-studio\plugins\doc2obs`。更新时运行新版安装器。卸载时退出 OBS，在 Windows「已安装的应用」中卸载 doc2obs。
+- **OBS 33 便携版**：退出 OBS，将 `doc2obs-0.2.1-windows-x64-portable.zip` 内的整个 `doc2obs` 文件夹解压到便携 OBS 根目录的 `plugins\` 下。确认 `plugins\doc2obs\doc2obs.dll` 与 `plugins\doc2obs\data\` 同级。移除这个插件文件夹即可卸载。
+- **从旧目录迁移**：如果曾将 v0.2.0 装到 OBS 根目录的 `obs-plugins\64bit\doc2obs.dll` 和 `data\obs-plugins\doc2obs\`，请在退出 OBS 后移走这两个旧版项目，避免卸载新版后 OBS 又加载旧版。OBS 32 的安装目录布局不同，从源码构建后可用 `dist\install-obs.ps1 -ObsDirectory <OBS 根目录>` 安装。
 
 打开 OBS，在“来源”下点击 **+ → 本地文档 (doc2obs)**，在属性中选择文档并设置尺寸、帧率。单击来源列表里的文档源，预览下方的来源工具栏会显示 **上一步、下一步、当前页 / 总页数、目标页码、跳转、缩略图**。上一步和下一步遵循 PPT 动画步骤。将鼠标停在页码上可查看本页步骤。
 
@@ -27,10 +27,10 @@ Word 和 PDF 走静态页面模式，其附件及富媒体对象的交互播放�
 
 ## 独立 C/C++ 使用
 
-包含 `sdk/include/doc2obs.h`，链接 `sdk/lib/doc2obs-sdk.lib`，将 `sdk/bin/doc2obs-sdk.dll` 放到宿主可加载的位置。打开时传入解压包内的 `data/obs-plugins/doc2obs` 和文档的 UTF-8 路径。也可直接打开此版本转换器生成的 `stage.html`，跳过原始文件转换。下面的交互示例支持 next、prev、goto N、image N、quit。
+解压便携包，进入其中的 `doc2obs` 目录。包含 `sdk/include/doc2obs.h`，链接 `sdk/lib/doc2obs-sdk.lib`，将 `sdk/bin/doc2obs-sdk.dll` 放到宿主可加载的位置。打开时传入同级的 `data` 目录和文档的 UTF-8 路径。也可直接打开此版本转换器生成的 `stage.html`，跳过原始文件转换。下面的交互示例支持 next、prev、goto N、image N、quit。
 
 ```powershell
-.\sdk\bin\doc2obs-demo.exe .\data\obs-plugins\doc2obs 'D:\课件\示例.pptx'
+.\sdk\bin\doc2obs-demo.exe .\data 'D:\课件\示例.pptx'
 ```
 
 | 接口 | 约定 |
@@ -61,6 +61,8 @@ cmake -S . -B build -A x64 -DOBS_SOURCE_DIR=D:/code/github/obs-studio
 cmake --build build --config Release
 cmake --install build --config Release --prefix dist
 ```
+
+打包需要 PowerShell 和 Inno Setup 6。运行 `.\scripts\package-windows.ps1 -Dist dist -Output release -Iscc 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'`，从同一份构建输出生成安装器和便携 ZIP。
 
 `OBS_BUILD_DIR` 默认指向 OBS 源码树中的 build_x64。若 OBS 只生成过 Debug 导入库，可传 `-DOBS_LIBRARY=D:/code/github/obs-studio/build_x64/libobs/Debug/obs.lib`。面板使用与 OBS 宿主对应的 Qt 6 Widgets。CMake 从 OBS 缓存取得 Qt6_DIR；如需覆盖前端导入库，指定 OBS_FRONTEND_LIBRARY 指向 obs-frontend-api.lib。Release 生成 doc2obs-panel.dll。为 Debug OBS 构建时，使用同一 Qt 开发包生成 Debug 面板，并将它加入相同发行目录：
 

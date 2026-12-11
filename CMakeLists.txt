@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(doc2obs VERSION 0.2.0 LANGUAGES CXX)
+project(doc2obs VERSION 0.2.1 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Windows x64 is required")
 endif()
@@ -58,5 +58,7 @@ install(FILES include/doc2obs.h DESTINATION sdk/include)
 
 
 install(FILES README.md install-obs.ps1 DESTINATION .)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/VERSION.txt" "${PROJECT_VERSION}\n")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/VERSION.txt" DESTINATION .)
 install(DIRECTORY licenses/ DESTINATION licenses)
 install(FILES examples/demo.cpp DESTINATION sdk/examples)
