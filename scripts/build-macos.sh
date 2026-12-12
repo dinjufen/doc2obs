@@ -44,6 +44,12 @@ otool -L "$plugin/Contents/MacOS/doc2obs"
 status=0
 dist/sdk/bin/doc2obs-demo "$runtime" vendor/doc2h5/test/fixtures/pages.pdf --self-test || status=1
 dist/sdk/bin/doc2obs-demo "$runtime" vendor/doc2h5/test/fixtures/animations.pptx --self-test || status=1
+if ! command -v ffmpeg >/dev/null; then
+  npm install --prefix build/fixture-tools --ignore-scripts --no-audit --no-fund @ffmpeg-installer/ffmpeg@1.1.0
+  export PATH="$PWD/build/fixture-tools/node_modules/@ffmpeg-installer/darwin-arm64:$PATH"
+fi
+node scripts/make-media-fixture.mjs build/with-audio.pptx || status=1
+dist/sdk/bin/doc2obs-demo "$runtime" build/with-audio.pptx --media-test || status=1
 bash scripts/test-macos-obs.sh || status=1
 if ((status)); then exit 1; fi
 mkdir -p release

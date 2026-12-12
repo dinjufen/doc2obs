@@ -12,9 +12,9 @@ if [[ -e "$config" ]]; then
   echo "Use a clean runner account for the OBS launch test."
   exit 1
 fi
-mkdir -p "$config/plugins"
+mkdir -p "$config/plugins" "$config/basic/scenes" "$config/basic/profiles"
 ditto dist/doc2obs.plugin "$config/plugins/doc2obs.plugin"
-printf '[General]\nLastVersion=553648131\nEnableAutoUpdates=false\n' > "$config/global.ini"
+printf '[General]\nLastVersion=553648131\nMacOSPermissionsDialogLastShown=1\nEnableAutoUpdates=false\n' > "$config/global.ini"
 printf '[General]\nFirstRun=true\n' > "$config/user.ini"
 ./OBS.app/Contents/MacOS/OBS --disable-updater --disable-shutdown-check --verbose > host.log 2>&1 &
 pid=$!
