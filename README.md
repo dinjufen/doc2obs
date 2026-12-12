@@ -1,14 +1,19 @@
 # doc2obs
 
-Windows x64 本地文档播放 SDK 和 OBS Studio 输入源。C++ SDK 导出 C ABI，独立程序和 OBS 插件共用相同的播放会话。文档转换复用固定版本的 doc2h5，CEF 独立进程负责离屏渲染。逐帧输出使用共享内存 BGRA，文档音频通过 PCM 回调进入宿主。
+**简体中文** · [English](README.en.md)
 
-## 使用 Windows 包
+面向 Windows x64 和 macOS arm64 的本地文档播放 SDK 和 OBS Studio 输入源。C++ SDK 导出 C ABI，独立程序和 OBS 插件共用相同的播放会话。文档转换复用固定版本的 doc2h5，CEF 独立进程负责离屏渲染。逐帧输出使用共享内存 BGRA，文档音频通过 PCM 回调进入宿主。
 
-在 [GitHub Releases](https://github.com/dinjufen/doc2obs/releases) 下载对应的 Windows x64 发布包。
+## 安装插件
+
+在 [GitHub Releases](https://github.com/dinjufen/doc2obs/releases) 下载与系统对应的发布包。
 
 - **OBS 33 正式安装版**：退出 OBS，双击 `doc2obs-0.2.1-windows-x64-Setup.exe`。插件安装到 `%ProgramData%\obs-studio\plugins\doc2obs`。更新时运行新版安装器。卸载时退出 OBS，在 Windows「已安装的应用」中卸载 doc2obs。
 - **OBS 33 便携版**：退出 OBS，将 `doc2obs-0.2.1-windows-x64-portable.zip` 内的整个 `doc2obs` 文件夹解压到便携 OBS 根目录的 `plugins\` 下。确认 `plugins\doc2obs\doc2obs.dll` 与 `plugins\doc2obs\data\` 同级。移除这个插件文件夹即可卸载。
+- **macOS arm64（Apple Silicon）**：退出 OBS，解压 `doc2obs-0.2.1-macos-arm64.zip`，将 `doc2obs.plugin` 复制到 `~/Library/Application Support/obs-studio/plugins/`。移走此插件包即可卸载。macOS 包使用本地临时签名，未经 Apple 公证。
 - **从旧目录迁移**：如果曾将 v0.2.0 装到 OBS 根目录的 `obs-plugins\64bit\doc2obs.dll` 和 `data\obs-plugins\doc2obs\`，请在退出 OBS 后移走这两个旧版项目，避免卸载新版后 OBS 又加载旧版。OBS 32 的安装目录布局不同，从源码构建后可用 `dist\install-obs.ps1 -ObsDirectory <OBS 根目录>` 安装。
+
+## 播放与控制
 
 打开 OBS，在“来源”下点击 **+ → 本地文档 (doc2obs)**，在属性中选择文档并设置尺寸、帧率。单击来源列表里的文档源，预览下方的来源工具栏会显示 **上一步、下一步、当前页 / 总页数、目标页码、跳转、缩略图**。上一步和下一步遵循 PPT 动画步骤。将鼠标停在页码上可查看本页步骤。
 
@@ -27,11 +32,13 @@ Word 和 PDF 走静态页面模式，其附件及富媒体对象的交互播放�
 
 ## 独立 C/C++ 使用
 
-解压便携包，进入其中的 `doc2obs` 目录。包含 `sdk/include/doc2obs.h`，链接 `sdk/lib/doc2obs-sdk.lib`，将 `sdk/bin/doc2obs-sdk.dll` 放到宿主可加载的位置。打开时传入同级的 `data` 目录和文档的 UTF-8 路径。也可直接打开此版本转换器生成的 `stage.html`，跳过原始文件转换。下面的交互示例支持 next、prev、goto N、image N、quit。
+Windows 下解压便携包，进入其中的 `doc2obs` 目录。包含 `sdk/include/doc2obs.h`，链接 `sdk/lib/doc2obs-sdk.lib`，将 `sdk/bin/doc2obs-sdk.dll` 放到宿主可加载的位置。打开时传入同级的 `data` 目录和文档的 UTF-8 路径。也可直接打开此版本转换器生成的 `stage.html`，跳过原始文件转换。下面的交互示例支持 next、prev、goto N、image N、quit。
 
 ```powershell
 .\sdk\bin\doc2obs-demo.exe .\data 'D:\课件\示例.pptx'
 ```
+
+macOS 下链接 `sdk/bin/libdoc2obs-sdk.dylib`，运行时目录为 `doc2obs.plugin/Contents/Resources`。两个平台的接口都使用 UTF-8 路径。
 
 | 接口 | 约定 |
 |---|---|
@@ -40,14 +47,40 @@ Word 和 PDF 走静态页面模式，其附件及富媒体对象的交互播放�
 | doc_next_step / doc_prev_step / doc_next_page | 分别按步骤或整页导航。顺序播放跳过隐藏页，显式跳转保留原始页码 |
 | doc_goto / doc_click | 跳到指定页及动画步，或传入源画布像素坐标触发交互。步骤从 0 开始，播放器将超出本页步骤数的值限制到最后一步 |
 | doc_page_image | 按页码、步骤和尺寸异步取得 PNG。步骤 -1 表示最终状态。缩略图使用较小的尺寸。每个会话同时受理一个图片请求，返回 0 表示未受理 |
-| video / audio 回调 | 画面变化时返回 BGRA、步幅和尺寸。音频为双声道交错 float32，附实际采样率、样本帧数。两者时间戳使用 Windows QPC 纳秒时基 |
+| video / audio 回调 | 画面变化时返回 BGRA、步幅和尺寸。音频为双声道交错 float32，附实际采样率、样本帧数。两者时间戳使用 单调时钟的纳秒值 |
 | state / event / image 回调 | 播放器状态变化、加载阶段、转换进度、告警、错误、媒体事件和请求的图片。媒体 JSON 提供对象 ID、原始页码、类型、动作及媒体时间（秒） |
 
 同一会话的回调在 SDK 线程串行触发。回调内的数据指针在返回前有效，异步使用时请复制。慢消费者会占用音视频交付线程。视频提供三块共享缓存，可丢弃中间帧并重绘最新画面。多媒体对象的事件分别发送，PCM 为该会话的混音。导航函数返回 1 表示请求进入队列，实际完成以 state 回调为准。先停止宿主对句柄的并发调用，再调用 doc_close。
 
 缓存位于 Windows 临时目录的 `doc2obs-cache`，以文件内容、文件名及适配版本生成键。可在关闭会话后清理该目录。更换系统字体或 LibreOffice 后如需重新排版，可清理相应缓存。
 
+## GitHub Actions 双平台打包
+
+在「Actions → Package doc2obs → Run workflow」手动构建 Windows x64 和 macOS arm64。两个任务并行运行，构建产物保留一天。推送与 CMake 版本相符的 `vX.Y.Z` 标签后，两个平台都通过构建和测试才会发布三个文件及 SHA-256 校验清单。普通主分支提交不会触发打包。
+
+流水线从 `vendor/doc2h5` 的 Git 提交号选取 `ci/` 内对应的源码快照，避免跨仓库授权。更新子模块时，在项目根目录重新导出该版本的构建输入，随子模块指针一同提交。
+
+```sh
+rev=$(git -C vendor/doc2h5 rev-parse HEAD)
+git -C vendor/doc2h5 archive --format=tar.gz "$rev" -- package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json packages test/fixtures LICENSE > "ci/doc2h5-$rev.tar.gz"
+```
+
 ## 从源码构建
+
+### macOS arm64
+
+在 Apple Silicon 上安装 Xcode、CMake 3.28+、Python 3.11+ 和 Node.js 24.12.0。将 OBS Studio 32.0.2 源码放到项目内的 `obs-studio/`，初始化子模块后执行以下命令。完整打包脚本会在专用构建账户中启动官方 OBS 做加载测试。
+
+```sh
+npm ci
+npm run setup
+node scripts/bundle.mjs stage/runtime
+node vendor/doc2h5/test/fixtures/build-fixtures.mjs
+python3 scripts/build-deps.py
+bash scripts/build-macos.sh
+```
+
+### Windows x64
 
 准备 Node.js 24.12 或更高版本、CMake、Visual Studio C++ x64 工具链和 Windows SDK。原生渲染器当前适配 **CEF 6533 / Chromium 127** 的 Windows x64 二进制包及 Release 静态运行库版本的 libcef_dll_wrapper。可使用同级已构建的 OBS 源码树及其 .deps。若构建独立 SDK，可用 `-DBUILD_OBS_PLUGIN=OFF`，同时显式提供 `CEF_ROOT` 和 `CEF_WRAPPER`。
 
@@ -71,7 +104,7 @@ cmake --build build --config Debug --target doc2obs-panel
 cmake --install build --config Debug --component Panel --prefix dist
 ```
 
-源码版本适配本机 OBS Studio 32.0.2 的来源工具栏布局；停靠面板通过 OBS 前端 API 注册。首次检出需要具有两个私有仓库的读取权限。发布包可以独立于源码目录移动。
+构建使用 OBS Studio 32.0.2 的头文件和前端 API。首次递归检出需要具备两个私有仓库的读取权限，也可以将对应源码快照解压到 `vendor/doc2h5/`。
 
 ## 回归验证
 

@@ -8,7 +8,7 @@ set(OBS_BETA 0)
 configure_file("${OBS_SOURCE_DIR}/libobs/obsconfig.h.in" config/obsconfig.h)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 add_library(doc2obs MODULE obs/source.cpp obs/panel.cpp native/sdk.cpp)
-target_include_directories(doc2obs PRIVATE include "${OBS_SOURCE_DIR}/libobs"
+target_include_directories(doc2obs PRIVATE include "${CMAKE_SOURCE_DIR}/obs-deps/include" "${OBS_SOURCE_DIR}/libobs"
     "${OBS_SOURCE_DIR}/frontend/api" "${CMAKE_BINARY_DIR}/config")
 target_compile_definitions(doc2obs PRIVATE DOC2OBS_STATIC)
 target_link_libraries(doc2obs PRIVATE Qt6::Widgets)

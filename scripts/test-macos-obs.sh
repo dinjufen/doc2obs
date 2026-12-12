@@ -8,6 +8,10 @@ hdiutil attach obs.dmg -nobrowse -mountpoint "$PWD/obs-volume"
 ditto obs-volume/OBS.app OBS.app
 hdiutil detach "$PWD/obs-volume"
 config="$HOME/Library/Application Support/obs-studio"
+if [[ -e "$config" ]]; then
+  echo "Use a clean runner account for the OBS launch test."
+  exit 1
+fi
 mkdir -p "$config/plugins"
 ditto dist/doc2obs.plugin "$config/plugins/doc2obs.plugin"
 printf '[General]\nLastVersion=553648131\nEnableAutoUpdates=false\n' > "$config/global.ini"

@@ -31,6 +31,7 @@ def download(name, target, filename, dest):
 
 
 if mac:
+    download("prebuilt", "macos-universal", "macos-deps-2025-08-23-universal.tar.xz", "obs-deps")
     download("qt6", "macos-universal", "macos-deps-qt6-2025-08-23-universal.tar.xz", "qt")
     download("cef", "macos-arm64", "cef_binary_6533_macos_arm64_v5.tar.xz", "cef")
     run("cmake", "-S", "cef", "-B", "cef/build", "-DPROJECT_ARCH=arm64",
