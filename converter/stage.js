@@ -13,40 +13,70 @@
   }
   let mix;
   if (!preview && m.pages.some(p => /<(audio|video)\b/i.test(p.html))) {
-    // No local speaker output. PCM comes directly from
-    // the mixer's sample clock before browser output capture.
-    let ctx;
-    try {
-      // The macOS silent sink can run below real time with small buffers.
-      // The worklet emits silent output, so the default sink only supplies the clock.
-      const sink = navigator.platform.startsWith('Mac') ? {latencyHint:0.04} : {sinkId:{type:'none'}};
-      ctx = new AudioContext({sampleRate:48000, ...sink});
-      await ctx.audioWorklet.addModule('./audio-worklet.js');
-      const node = new AudioWorkletNode(ctx,'document-mixer', {
-        channelCount:2, channelCountMode:'explicit'
+    const mac = navigator.platform.startsWith('Mac');
+    const sources = new Map();
+    let graph;
+    const open = () => {
+      // On macOS use the CEF-intercepted output as the clock. A silent
+      // destination can be throttled in a background helper process.
+      const sink = mac ? {latencyHint:0.02} : {sinkId:{type:'none'}};
+      const ctx = new AudioContext({sampleRate:48000, ...sink});
+      const input = ctx.createGain();
+      const g = {ctx, input};
+      graph = g;
+      g.ready = ctx.audioWorklet.addModule('./audio-worklet.js').then(() => {
+        if (graph !== g) return;
+        const node = new AudioWorkletNode(ctx,'document-mixer', {
+          channelCount:2, channelCountMode:'explicit',
+          outputChannelCount:[2], processorOptions:{clockOutput:mac}
+        });
+        g.node = node;
+        input.connect(node);
+        node.connect(ctx.destination);
+        node.port.onmessage = ({data}) => {
+          if (graph === g) window.doc2obsEvent('pcm',data.samples,data.frame,ctx.currentTime);
+        };
+        node.onprocessorerror = () => {
+          if (graph === g) send('error','Document audio processor stopped');
+        };
       });
-      node.connect(ctx.destination);
-      node.port.onmessage = ({data}) => {
-        window.doc2obsEvent('pcm',data.samples,data.frame,ctx.currentTime);
-      };
-      node.onprocessorerror = () => send('error','Document audio processor stopped');
-      const sources = new WeakMap();
+      return g.ready;
+    };
+    const close = () => {
+      const old = graph;
+      graph = null;
+      if (old.node) {
+        old.node.port.close();
+        old.node.disconnect();
+      }
+      old.input.disconnect();
+      old.ctx.close().catch(() => {});
+    };
+    try {
+      await open();
+      send('mixer',true);
       mix = (el, playing) => {
         let src = sources.get(el);
         if (playing) {
+          if (!graph) open().catch(err => send('error',String(err)));
           if (!src) {
-            src = ctx.createMediaElementSource(el);
+            src = graph.ctx.createMediaElementSource(el);
             sources.set(el, src);
           }
-          src.connect(node);
-          if (ctx.state === 'suspended') ctx.resume();
-        } else {
-          src?.disconnect();
+          src.connect(graph.input);
+          if (graph.ctx.state === 'suspended') graph.ctx.resume();
+        } else if (src) {
+          src.disconnect();
+          // MediaElementSource nodes can retain their media until the audio
+          // context closes. Preserve the graph for paused or overlapping clips.
+          if (!el.isConnected) {
+            sources.delete(el);
+            if (!sources.size) close();
+          }
         }
       };
-      send('mixer',true);
     } catch (err) {
-      await ctx?.close();
+      if (graph) close();
       send('warning','Using browser audio capture: ' + err);
     }
   }
