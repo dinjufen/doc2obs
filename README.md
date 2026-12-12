@@ -44,6 +44,8 @@ Windows 下解压便携包，进入其中的 `doc2obs` 目录。包含 `sdk/incl
 
 macOS 下链接 `sdk/bin/libdoc2obs-sdk.dylib`，运行时目录为 `doc2obs.plugin/Contents/Resources`。两个平台的接口都使用 UTF-8 路径。
 
+音视频回调中的 `timestamp_ns` 是同一单调时钟上的呈现时间。宿主应按时间戳安排播放。macOS 的 PCM 会为离屏合成预留一帧，最多约 33 毫秒。
+
 | 接口 | 约定 |
 |---|---|
 | doc_open / doc_close | 异步打开。关闭时停止会话和子进程，等待正在执行的回调结束。从宿主控制线程关闭 |

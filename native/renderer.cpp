@@ -87,10 +87,6 @@ class App final : public CefApp, public CefRenderProcessHandler
         cmd->AppendSwitch("disable-background-timer-throttling");
         cmd->AppendSwitch("disable-renderer-backgrounding");
         cmd->AppendSwitch("disable-backgrounding-occluded-windows");
-#ifdef __APPLE__
-        // Keep video in the same software pipeline as the offscreen surface.
-        cmd->AppendSwitch("disable-accelerated-video-decode");
-#endif
         cmd->AppendSwitch("disable-gpu"); // CPU off-screen frames are shared with native callers.
     }
     void OnContextCreated(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefV8Context> ctx) override
@@ -118,9 +114,6 @@ class Client final : public CefClient,
     CefRefPtr<CefBrowser> browser;
     CefRefPtr<CefRegistration> observer;
     bool ended = false, repaint = false, ready = false;
-#ifdef __APPLE__
-    bool videoActive = false;
-#endif
     int channels = 0, rate = 0, screenshotCall = 0;
     int64_t epochOffset;
     std::atomic<bool> mixer{false};
@@ -310,7 +303,14 @@ class Client final : public CefClient,
                 const auto error = int64_t(observed) - int64_t(nextTime);
                 nextTime = uint64_t(int64_t(nextTime) + std::clamp<int64_t>(error / 16, -500000, 500000));
             }
-            wire::Sound sound{1024, 2, 48000, nextTime};
+            auto presentation = nextTime;
+#ifdef __APPLE__
+            // The Mac compositor samples the decoded surface at the next
+            // external BeginFrame. Give the host one frame of audio lookahead
+            // for that handoff, capped for low-rate presentation sources.
+            presentation += 1000000000ULL / std::max(30, fps);
+#endif
+            wire::Sound sound{1024, 2, 48000, presentation};
             nextFrame = frame + 1024;
             remainder += 1024ULL * 1000000000;
             nextTime += remainder / 48000;
@@ -342,10 +342,6 @@ class Client final : public CefClient,
                 }
             }
         }
-#ifdef __APPLE__
-        else if (name == "videoActive" && !id)
-            videoActive = value == "true";
-#endif
         else if (name == "media" && !id)
             message('M', value.ToString());
         else if (name == "error")
@@ -534,10 +530,6 @@ int main(int argc, char **argv)
             const auto now = wire::now();
             if (live->browser && now >= nextTick)
             {
-                // Offscreen surfaces on Mac can coalesce damage notifications
-                // for video. Request a sample on each tick only while playing.
-                if (live->videoActive)
-                    live->browser->GetHost()->Invalidate(PET_VIEW);
                 live->browser->GetHost()->SendExternalBeginFrame();
                 nextTick = (now - nextTick >= period ? now : nextTick) + period;
             }

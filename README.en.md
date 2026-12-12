@@ -30,6 +30,8 @@ Use `DOC2H5_SOFFICE` and `DOC2H5_FFMPEG` to select binaries when needed. Fonts a
 
 Use `sdk/include/doc2obs.h` and the packaged library. The Windows portable ZIP includes `sdk/lib/doc2obs-sdk.lib` and `sdk/bin/doc2obs-sdk.dll`. On macOS link against `sdk/bin/libdoc2obs-sdk.dylib`. Pass absolute UTF-8 paths to the runtime and document. On Windows the runtime is `doc2obs/data`. On macOS it is `doc2obs.plugin/Contents/Resources`.
 
+Video and PCM callbacks carry presentation times on the same monotonic clock in `timestamp_ns`. Schedule playback by timestamp. On macOS, PCM includes one frame of lookahead for offscreen composition, capped at about 33 ms.
+
 - `doc_open` starts an asynchronous session. Call `doc_close` from the owning thread after stopping other calls. Callback buffers are borrowed until return.
 - `doc_get_state` returns page, page count, current step, step count and end flag. Pages start at 1. Use `doc_next_step`, `doc_prev_step`, `doc_next_page`, `doc_goto` and `doc_click` to control playback. A successful return means the command was queued.
 - `doc_page_image` returns a PNG asynchronously. Use step −1 for the final slide state and smaller dimensions for thumbnails. Only one image request can be pending.
