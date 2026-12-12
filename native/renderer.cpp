@@ -87,6 +87,10 @@ class App final : public CefApp, public CefRenderProcessHandler
         cmd->AppendSwitch("disable-background-timer-throttling");
         cmd->AppendSwitch("disable-renderer-backgrounding");
         cmd->AppendSwitch("disable-backgrounding-occluded-windows");
+#ifdef __APPLE__
+        // Keep video in the same software pipeline as the offscreen surface.
+        cmd->AppendSwitch("disable-accelerated-video-decode");
+#endif
         cmd->AppendSwitch("disable-gpu"); // CPU off-screen frames are shared with native callers.
     }
     void OnContextCreated(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefV8Context> ctx) override
@@ -114,6 +118,9 @@ class Client final : public CefClient,
     CefRefPtr<CefBrowser> browser;
     CefRefPtr<CefRegistration> observer;
     bool ended = false, repaint = false, ready = false;
+#ifdef __APPLE__
+    bool videoActive = false;
+#endif
     int channels = 0, rate = 0, screenshotCall = 0;
     int64_t epochOffset;
     std::atomic<bool> mixer{false};
@@ -335,6 +342,10 @@ class Client final : public CefClient,
                 }
             }
         }
+#ifdef __APPLE__
+        else if (name == "videoActive" && !id)
+            videoActive = value == "true";
+#endif
         else if (name == "media" && !id)
             message('M', value.ToString());
         else if (name == "error")
@@ -523,6 +534,10 @@ int main(int argc, char **argv)
             const auto now = wire::now();
             if (live->browser && now >= nextTick)
             {
+                // Offscreen surfaces on Mac can coalesce damage notifications
+                // for video. Request a sample on each tick only while playing.
+                if (live->videoActive)
+                    live->browser->GetHost()->Invalidate(PET_VIEW);
                 live->browser->GetHost()->SendExternalBeginFrame();
                 nextTick = (now - nextTick >= period ? now : nextTick) + period;
             }

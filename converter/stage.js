@@ -9,6 +9,10 @@
   const active = new Set();
   function event(el, type) {
     const page = owners.get(el) ?? Number(el.closest('[data-page]')?.dataset.page) + 1;
+    if (el.localName === 'video' && navigator.platform.startsWith('Mac')) {
+      send('videoActive', [...active].some(v => v.localName === 'video' &&
+        v.isConnected && !v.paused && !v.ended));
+    }
     send('media', {event:type, page, id:el.dataset.media ?? '', kind:el.localName, time:el.currentTime});
   }
   let mix;
