@@ -2,7 +2,6 @@ name: Package doc2obs
 on:
   workflow_dispatch:
   push:
-    branches: [ci/dual-platform]
     tags: ['v*']
 permissions:
   contents: read
@@ -54,6 +53,21 @@ jobs:
       - name: Package Apple Silicon
         if: runner.os == 'macOS'
         run: bash scripts/build-macos.sh
+      - name: Verify Windows install and uninstall
+        if: runner.os == 'Windows'
+        run: |
+          $setup = (Get-Item release/*-Setup.exe).FullName
+          $root = "$env:ProgramData/obs-studio/plugins/doc2obs"
+          if (Test-Path $root) { throw 'Expected a clean runner' }
+          $flags = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          $install = Start-Process $setup -ArgumentList $flags -PassThru -Wait -WindowStyle Hidden
+          if ($install.ExitCode -ne 0) { throw "Setup failed with $($install.ExitCode)" }
+          $uninstall = "$env:ProgramFiles/doc2obs/unins000.exe"
+          foreach ($path in @("$root/doc2obs.dll","$root/data/doc2obs-panel.dll","$root/data/renderer/doc2obs-render.exe",$uninstall)) {
+            if (!(Test-Path -LiteralPath $path)) { throw "Missing $path" }
+          }
+          $remove = Start-Process $uninstall -ArgumentList $flags -PassThru -Wait -WindowStyle Hidden
+          if ($remove.ExitCode -ne 0 -or (Test-Path $root)) { throw 'Uninstall failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
@@ -82,4 +96,5 @@ jobs:
           base="doc2obs-${TAG#v}"
           assets=("$base-windows-x64-Setup.exe" "$base-windows-x64-portable.zip" "$base-macos-arm64.zip")
           sha256sum "${assets[@]}" > SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${assets[@]}" SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "doc2obs $TAG · Windows x64 & macOS arm64" "${assets[@]}" SHA256SUMS
