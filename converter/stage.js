@@ -15,16 +15,16 @@
   if (!preview && m.pages.some(p => /<(audio|video)\b/i.test(p.html))) {
     const mac = navigator.platform.startsWith('Mac');
     const sources = new Map();
-    let graph;
+    let graph, idleTimer;
     const open = () => {
       // On macOS use the CEF-intercepted output as the clock. A silent
       // destination can be throttled in a background helper process.
       const sink = mac ? {latencyHint:0.02} : {sinkId:{type:'none'}};
       const ctx = new AudioContext({sampleRate:48000, ...sink});
       const input = ctx.createGain();
-      const g = {ctx, input};
+      const g = {ctx, input, used:0};
       graph = g;
-      g.ready = ctx.audioWorklet.addModule('./audio-worklet.js').then(() => {
+      return ctx.audioWorklet.addModule('./audio-worklet.js').then(() => {
         if (graph !== g) return;
         const node = new AudioWorkletNode(ctx,'document-mixer', {
           channelCount:2, channelCountMode:'explicit',
@@ -39,8 +39,9 @@
         node.onprocessorerror = () => {
           if (graph === g) send('error','Document audio processor stopped');
         };
+      }).catch(err => {
+        if (graph === g) throw err;
       });
-      return g.ready;
     };
     const close = () => {
       const old = graph;
@@ -58,10 +59,12 @@
       mix = (el, playing) => {
         let src = sources.get(el);
         if (playing) {
+          clearTimeout(idleTimer);
           if (!graph) open().catch(err => send('error',String(err)));
           if (!src) {
             src = graph.ctx.createMediaElementSource(el);
             sources.set(el, src);
+            graph.used++;
           }
           src.connect(graph.input);
           if (graph.ctx.state === 'suspended') graph.ctx.resume();
@@ -71,7 +74,12 @@
           // context closes. Preserve the graph for paused or overlapping clips.
           if (!el.isConnected) {
             sources.delete(el);
-            if (!sources.size) close();
+            if (!sources.size) {
+              // Reuse the worklet during rapid page changes but bound the
+              // number of detached nodes retained by the browser.
+              if (graph.used >= 8) close();
+              else idleTimer = setTimeout(close, 750);
+            }
           }
         }
       };

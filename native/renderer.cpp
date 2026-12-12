@@ -130,6 +130,11 @@ class Client final : public CefClient,
     {
         CefWindowInfo win;
         win.SetAsWindowless(nullptr);
+#ifdef __APPLE__
+        // Off-screen helpers have no display link. Drive the live compositor
+        // from the same monotonic clock as the frame timestamps.
+        win.external_begin_frame_enabled = !isPreview;
+#endif
         CefBrowserSettings settings;
         settings.windowless_frame_rate = fps;
         return CefBrowserHost::CreateBrowser(win, this, url, settings, nullptr, nullptr);
@@ -289,6 +294,14 @@ class Client final : public CefClient,
             {
                 nextTime = std::max(observed, nextTime);
                 remainder = 0;
+            }
+            else
+            {
+                // Worklet time can stop briefly under CPU pressure. Track its
+                // offset from the frame clock without passing IPC jitter on
+                // to the consumer or stepping a timestamp backwards.
+                const auto error = int64_t(observed) - int64_t(nextTime);
+                nextTime = uint64_t(int64_t(nextTime) + std::clamp<int64_t>(error / 16, -500000, 500000));
             }
             wire::Sound sound{1024, 2, 48000, nextTime};
             nextFrame = frame + 1024;
@@ -489,6 +502,8 @@ int main(int argc, char **argv)
     HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
 #else
     pollfd pipe{STDIN_FILENO, POLLIN, 0};
+    const auto period = 1000000000ULL / fps;
+    uint64_t nextTick = 0;
 #endif
     for (;;)
     {
@@ -504,7 +519,15 @@ int main(int argc, char **argv)
             if (!ReadFile(pipe, bytes, std::min<DWORD>(available, sizeof bytes), &n, nullptr))
                 break;
 #else
-        @autoreleasepool { CefDoMessageLoopWork(); }
+        @autoreleasepool {
+            const auto now = wire::now();
+            if (live->browser && now >= nextTick)
+            {
+                live->browser->GetHost()->SendExternalBeginFrame();
+                nextTick = (now - nextTick >= period ? now : nextTick) + period;
+            }
+            CefDoMessageLoopWork();
+        }
         if (poll(&pipe, 1, 2) > 0)
         {
             char bytes[4096];
