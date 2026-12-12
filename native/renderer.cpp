@@ -84,6 +84,8 @@ class Client final : public CefClient,
 {
   public:
     int w, h, fps, id;
+    const bool isPreview;
+    uint64_t deadline = 0;
     void *mapping;
     std::string url;
     CefRefPtr<CefBrowser> browser;
@@ -92,8 +94,10 @@ class Client final : public CefClient,
     int channels = 0, rate = 0, screenshotCall = 0;
     int64_t epochOffset;
     Client(int w, int h, int fps, int id, void *map, std::string url)
-        : w(w), h(h), fps(fps), id(id), mapping(map), url(std::move(url))
+        : w(w), h(h), fps(fps), id(id), isPreview(id != 0), mapping(map), url(std::move(url))
     {
+        if (isPreview)
+            deadline = wire::now() + 15000000000ULL;
         using namespace std::chrono;
         epochOffset = int64_t(wire::now()) - duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
     }
@@ -139,6 +143,11 @@ class Client final : public CefClient,
     void OnAfterCreated(CefRefPtr<CefBrowser> b) override
     {
         browser = b;
+        if (ended)
+        {
+            b->GetHost()->CloseBrowser(true);
+            return;
+        }
         if (id)
             observer = b->GetHost()->AddDevToolsMessageObserver(this);
     }
@@ -148,14 +157,29 @@ class Client final : public CefClient,
         browser = nullptr;
         ended = true;
     }
+    void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus, int code,
+                                   const CefString &reason) override
+    {
+        if (isPreview)
+            discardPreview();
+        else
+            message('R', "CEF renderer exited " + std::to_string(code) + ": " + reason.ToString());
+    }
+    void discardPreview()
+    {
+        imageResult({});
+        ended = true;
+        if (browser)
+            browser->GetHost()->CloseBrowser(true);
+    }
     void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, ErrorCode code, const CefString &reason,
                      const CefString &) override
     {
         if (code == ERR_ABORTED)
             return;
-        message('E', reason.ToString());
-        if (id)
-            imageResult({});
+        message(isPreview ? 'W' : 'E', reason.ToString());
+        if (isPreview)
+            discardPreview();
     }
     void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override
     {
@@ -194,7 +218,7 @@ class Client final : public CefClient,
     }
     void OnAudioStreamPacket(CefRefPtr<CefBrowser>, const float **planes, int frames, int64_t pts) override
     {
-        if (id || channels != 2)
+        if (isPreview || channels != 2)
             return;
         std::vector<float> block(size_t(frames) * 2);
         for (int i = 0; i < frames; i++)
@@ -210,13 +234,15 @@ class Client final : public CefClient,
     }
     void OnAudioStreamError(CefRefPtr<CefBrowser>, const CefString &err) override
     {
-        message('E', err.ToString());
+        message('W', err.ToString());
     }
     bool OnProcessMessageReceived(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> frame, CefProcessId source,
                                   CefRefPtr<CefProcessMessage> msg) override
     {
         if (source != PID_RENDERER || !frame->IsMain() || msg->GetName() != "doc2obs")
             return false;
+        if (ended)
+            return true;
         auto args = msg->GetArgumentList();
         auto name = args->GetString(0).ToString();
         auto value = args->GetString(1);
@@ -247,9 +273,9 @@ class Client final : public CefClient,
             message('M', value.ToString());
         else if (name == "error")
         {
-            message('E', value.ToString());
-            if (id)
-                imageResult({});
+            message(isPreview ? 'W' : 'E', value.ToString());
+            if (isPreview)
+                discardPreview();
         }
         else if (name == "warning")
             message('W', value.ToString());
@@ -257,6 +283,10 @@ class Client final : public CefClient,
     }
     void imageResult(const std::vector<char> &png)
     {
+        if (!deadline)
+            return;
+        deadline = 0;
+        screenshotCall = 0;
         packet('I', &id, sizeof id, png.data(), png.size());
     }
     void OnDevToolsMethodResult(CefRefPtr<CefBrowser>, int call, bool success, const void *result, size_t size) override
@@ -294,17 +324,19 @@ void runCommand(const std::string &line, CefRefPtr<Client> live, CefRefPtr<Clien
         if (!(in >> id >> page >> step >> w >> h))
             return;
         // Reuse a dedicated preview browser so navigation never interrupts live playback.
-        auto url = live->url + "?image=" + std::to_string(wire::now()) + "#page=" + std::to_string(page) +
+        auto url = live->url.substr(0, live->url.find('#')) + "?image=" + std::to_string(wire::now()) + "#page=" + std::to_string(page) +
                    "&step=" + std::to_string(step);
-        if (preview && preview->browser)
+        if (preview && preview->browser && !preview->ended)
         {
+            preview->deadline = wire::now() + 15000000000ULL;
             preview->id = id;
             preview->w = w;
             preview->h = h;
 
             preview->browser->GetHost()->WasResized();
-            auto js="window.previewPage("+std::to_string(page)+","+std::to_string(step)+")";
-            preview->browser->GetMainFrame()->ExecuteJavaScript(js,preview->url,0);
+            auto js = "window.previewPage(" + std::to_string(page) + "," + std::to_string(step) +
+                      ").catch(e=>window.doc2obsEvent('error',String(e)))";
+            preview->browser->GetMainFrame()->ExecuteJavaScript(js, preview->url, 0);
             return;
         }
         preview = new Client(w, h, 30, id, nullptr, url);
@@ -431,6 +463,8 @@ int main(int argc, char **argv)
                 input.erase(0, pos + 1);
             }
         }
+        if (preview && preview->deadline && wire::now() > preview->deadline)
+            preview->discardPreview();
         if (live->repaint && live->browser)
             live->browser->GetHost()->Invalidate(PET_VIEW);
 #ifdef _WIN32

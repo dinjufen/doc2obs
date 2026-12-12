@@ -6,7 +6,7 @@
 
 ## 安装插件
 
-在 [GitHub Releases](https://github.com/dinjufen/doc2obs/releases) 下载与系统对应的发布包。
+下方文件名以 v0.2.1 为例，实际版本以发布页为准。在 [GitHub Releases](https://github.com/dinjufen/doc2obs/releases) 下载与系统对应的发布包。
 
 - **OBS 33 正式安装版**：退出 OBS，双击 `doc2obs-0.2.1-windows-x64-Setup.exe`。插件安装到 `%ProgramData%\obs-studio\plugins\doc2obs`。更新时运行新版安装器。卸载时退出 OBS，在 Windows「已安装的应用」中卸载 doc2obs。
 - **OBS 33 便携版**：退出 OBS，将 `doc2obs-0.2.1-windows-x64-portable.zip` 内的整个 `doc2obs` 文件夹解压到便携 OBS 根目录的 `plugins\` 下。确认 `plugins\doc2obs\doc2obs.dll` 与 `plugins\doc2obs\data\` 同级。移除这个插件文件夹即可卸载。
@@ -18,6 +18,8 @@
 打开 OBS，在“来源”下点击 **+ → 本地文档 (doc2obs)**，在属性中选择文档并设置尺寸、帧率。单击来源列表里的文档源，预览下方的来源工具栏会显示 **上一步、下一步、当前页 / 总页数、目标页码、跳转、缩略图**。上一步和下一步遵循 PPT 动画步骤。将鼠标停在页码上可查看本页步骤。
 
 第一次选中文档时，右侧会出现 **文档缩略图**。点击缩略图即可跳页，高亮跟随当前页。面板可以拖动，也可以从 **停靠窗口 → 文档缩略图** 再次打开。关闭来源工具栏时，面板内也提供播放控件。每次只控制一个选中的文档源；工作室模式跟随预览场景。翻页和选页均在主界面完成。需要点击课件里的形状或嵌入视频时，右击来源打开“交互”。
+
+从 v0.3.0 开始，OBS 保存场景集合时会记录当前文档的页码和动画步骤。重新打开同一路径时恢复位置，切换到其他文件则从默认页开始。文档内容有更新，或打开失败后修复了文件，可以在来源属性中点击 **重新加载文档**。恢复位置不包含音视频播放进度。
 
 设置中的快捷键按源实例绑定。声音进入该源的 OBS 混音通道，源信号 `document_media(string json)` 提供媒体事件。
 
@@ -50,9 +52,11 @@ macOS 下链接 `sdk/bin/libdoc2obs-sdk.dylib`，运行时目录为 `doc2obs.plu
 | video / audio 回调 | 画面变化时返回 BGRA、步幅和尺寸。音频为双声道交错 float32，附实际采样率、样本帧数。两者时间戳使用 单调时钟的纳秒值 |
 | state / event / image 回调 | 播放器状态变化、加载阶段、转换进度、告警、错误、媒体事件和请求的图片。媒体 JSON 提供对象 ID、原始页码、类型、动作及媒体时间（秒） |
 
+v0.3.0 增加 `doc_open_at`，可在打开文档时指定页码（从 1 开始）和动画步骤（从 0 开始）。原有 `doc_open` 用法不变。已就绪的渲染进程异常退出时，每个会话最多自动重启一次。SDK 先用空结果结束未完成的取图请求，发出 `recovering` 事件，丢弃旧的排队命令，再按最后一次确认的位置重新加载。收到新的 `state` 后再发送命令。转换失败或再次崩溃会触发 `error`，宿主可在回调之外关闭并重开会话。
+
 同一会话的回调在 SDK 线程串行触发。回调内的数据指针在返回前有效，异步使用时请复制。慢消费者会占用音视频交付线程。视频提供三块共享缓存，可丢弃中间帧并重绘最新画面。多媒体对象的事件分别发送，PCM 为该会话的混音。导航函数返回 1 表示请求进入队列，实际完成以 state 回调为准。先停止宿主对句柄的并发调用，再调用 doc_close。
 
-缓存位于 Windows 临时目录的 `doc2obs-cache`，以文件内容、文件名及适配版本生成键。可在关闭会话后清理该目录。更换系统字体或 LibreOffice 后如需重新排版，可清理相应缓存。
+缓存位于系统临时目录的 `doc2obs-cache`，以文件内容、文件名及适配版本生成键。可在关闭会话后清理该目录。更换系统字体或 LibreOffice 后如需重新排版，可清理相应缓存。
 
 ## GitHub Actions 双平台打包
 
@@ -107,6 +111,8 @@ cmake --install build --config Debug --component Panel --prefix dist
 构建使用 OBS Studio 32.0.2 的头文件和前端 API。首次递归检出需要具备两个私有仓库的读取权限，也可以将对应源码快照解压到 `vendor/doc2h5/`。
 
 ## 回归验证
+
+在完成构建并暂存到 `dist` 后，运行 `python scripts/test-stability.py dist`（macOS 使用 `python3`）。脚本使用 Python 标准库调用原生 SDK，检查损坏文件、提前关闭、双实例打开 120 页 PDF、跳页、缩略图及全尺寸取图。可加 `--seconds 360` 持续测试 6 分钟。两个平台的打包任务都运行短测试。
 
 ```powershell
 node scripts/make-media-fixture.mjs with-audio.pptx

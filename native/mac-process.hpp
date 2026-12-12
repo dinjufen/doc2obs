@@ -49,6 +49,8 @@ struct Child
         Descriptor child(pair[1]);
         int enabled = 1;
         check(setsockopt(channel.fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof enabled) == 0, "socket options");
+        timeval timeout{1, 0};
+        check(setsockopt(channel.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) == 0, "send timeout");
         args.insert(args.begin(), exe.string());
         std::vector<char *> argv;
         for (auto &arg : args)

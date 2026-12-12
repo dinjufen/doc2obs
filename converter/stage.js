@@ -28,9 +28,13 @@
       }
     }).observe(document.body,{childList:true,subtree:true});
   }
+  const resume = Number(args.get('resume')) - 1;
+  const start = Number.isInteger(resume) && m.pages[resume]
+    ? {page: resume, step: Math.max(0, Math.min(step, m.pages[resume].steps || 0))}
+    : {};
   const player = new Doc2H5.Player(document.getElementById('stage'), {
     manifest:m, fontData:window.__DOC2H5_FONTS__, autoAdvance:!preview, transitions:!preview,
-    ...(preview ? {page:n,step:step < 0 ? m.pages[n].steps : step} : {}),
+    ...(preview ? {page:n,step:step < 0 ? m.pages[n].steps : step} : start),
   });
   await player.ready;
   if (preview) {
@@ -38,8 +42,8 @@
       player.goto(number - 1, step < 0 ? m.pages[number - 1].steps : step);
       player.resize();
       await document.fonts.ready;
-    await Promise.all([...document.images].map(i=>i.decode().catch(()=>{})));
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      await Promise.all([...document.images].map(i=>i.decode().catch(()=>{})));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       send('snapshot',true);
     };
     await window.previewPage(n + 1,step);

@@ -1,6 +1,7 @@
 import { convertFile } from '@doc2h5/core';
 import { readFile, writeFile, access, mkdir, mkdtemp, rename, rm, copyFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { createReadStream } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 const [input, output, cache] = process.argv.slice(2);
@@ -12,11 +13,14 @@ if (basename(input) === 'stage.html') {
 }
 await mkdir(cache,{recursive:true});
 const stage = await readFile(new URL('./stage.js',import.meta.url));
-const key = createHash('sha256').update('doc2obs-2:383db936').update(stage).update(basename(input)).update(await readFile(input)).digest('hex');
+const hash = createHash('sha256').update('doc2obs-2:383db936').update(stage).update(basename(input));
+for await (const chunk of createReadStream(input)) hash.update(chunk);
+const key = hash.digest('hex');
 const bundle = join(cache,key);
 const entry = join(bundle,'stage.html');
 try { await access(entry); } catch {
-  const tmp = await mkdtemp(join(cache,'build-'));
+  // The SDK owns the output directory even when the converter is killed mid-write.
+  const tmp = await mkdtemp(join(dirname(output),'build-'));
   try {
     const m = await convertFile(input,tmp,{onProgress: value => {
       process.stdout.write('doc2obs-progress '+JSON.stringify(value)+'\n');

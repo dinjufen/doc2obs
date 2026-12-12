@@ -7,12 +7,13 @@
 #include "mac-process.hpp"
 #endif
 #include <algorithm>
-#include <atomic>
+#include <chrono>
 #include <deque>
 #include <fstream>
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 static std::wstring unique_name()
@@ -28,13 +29,27 @@ static std::wstring unique_name()
 static std::string contents(const fs::path &p)
 {
     std::ifstream in(p, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
+    std::string data(65536, '\0');
+    in.read(data.data(), data.size());
+    data.resize(size_t(in.gcount()));
+    return data;
 }
+struct RendererLost : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
 struct doc_session
 {
     doc_callbacks cb{};
     fs::path runtime, file;
     int w, h, fps;
+    int resumePage = 0, resumeStep = 0;
+    std::string liveUrl(const std::string &url) const
+    {
+        if (resumePage <= 0)
+            return url;
+        return url + "#resume=" + std::to_string(resumePage) + "&step=" + std::to_string(resumeStep);
+    }
 #ifdef _WIN32
     Handle job, mapping;
 #endif
@@ -57,12 +72,19 @@ struct doc_session
         }
         if (thread.joinable())
             thread.join();
-        if (view)
+        unmap();
+    }
+    void unmap()
+    {
+        if (!view)
+            return;
 #ifdef _WIN32
-            UnmapViewOfFile(view);
+        UnmapViewOfFile(view);
+        mapping.reset();
 #else
-            munmap(view, wire::map_size(w, h));
+        munmap(view, wire::map_size(w, h));
 #endif
+        view = nullptr;
     }
     void event(const char *kind, const std::string &s)
     {
@@ -132,13 +154,19 @@ struct doc_session
             memcpy(&id, data, sizeof id);
             {
                 std::lock_guard lock(mutex);
+                if (id != pendingImage || !id)
+                    return;
                 pendingImage = 0;
             }
             if (cb.image)
                 cb.image(cb.user, id, reinterpret_cast<const uint8_t *>(data + sizeof id), uint32_t(size - sizeof id));
         }
-        else if (type == 'M' || type == 'E' || type == 'W')
-            event(type == 'M' ? "media" : type == 'E' ? "error" : "warning", {data, size});
+        else if (type == 'R')
+            throw RendererLost(std::string(data, size));
+        else if (type == 'E')
+            throw std::runtime_error(std::string(data, size));
+        else if (type == 'M' || type == 'W')
+            event(type == 'M' ? "media" : "warning", {data, size});
     }
     void receive(std::vector<char> &bytes, const char *buffer, size_t n)
     {
@@ -160,6 +188,40 @@ struct doc_session
 #ifdef __APPLE__
     void runMac();
 #endif
+    void worker()
+    {
+        for (int attempt = 0; ; ++attempt)
+        {
+            try
+            {
+                run();
+                return;
+            }
+            catch (const std::exception &e)
+            {
+                unmap();
+                int pending;
+                bool retry;
+                {
+                    std::lock_guard lock(mutex);
+                    if (stopped)
+                        return;
+                    retry = attempt == 0 && state.pages && dynamic_cast<const RendererLost *>(&e);
+                    finished = !retry;
+                    resumePage = state.page;
+                    resumeStep = state.step;
+                    state = {};
+                    commands.clear();
+                    pending = std::exchange(pendingImage, 0);
+                }
+                if (pending && cb.image)
+                    cb.image(cb.user, pending, nullptr, 0);
+                event(retry ? "recovering" : "error", e.what());
+                if (!retry)
+                    return;
+            }
+        }
+    }
     void run()
     {
 #ifdef _WIN32
@@ -172,9 +234,29 @@ struct doc_session
             ~Temp()
             {
                 std::error_code e;
-                fs::remove_all(p, e);
+                for (int i = 0; i < 5; ++i)
+                {
+                    fs::remove_all(p, e);
+                    if (!e)
+                        return;
+                    Sleep(10);
+                }
             }
         } cleaner{temp};
+        // TerminateJobObject is asynchronous. Drain CEF helpers before deleting their profile.
+        struct Drain
+        {
+            HANDLE job;
+            ~Drain()
+            {
+                TerminateJobObject(job, 0);
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+                const auto until = GetTickCount64() + 1500;
+                while (QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof info, nullptr)
+                       && info.ActiveProcesses && GetTickCount64() < until)
+                    Sleep(5);
+            }
+        } drain{job.value};
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         Handle log(CreateFileW((temp / L"runtime.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                                CREATE_ALWAYS, 0, nullptr));
@@ -231,7 +313,7 @@ struct doc_session
         Child renderer;
         event("loading", "render");
         start(renderer, runtime / L"renderer/doc2obs-render.exe",
-              {fs::u8path(url).wstring(), mapName, std::to_wstring(w), std::to_wstring(h), std::to_wstring(fps),
+              {fs::u8path(liveUrl(url)).wstring(), mapName, std::to_wstring(w), std::to_wstring(h), std::to_wstring(fps),
                (temp / L"cef").wstring()},
               log.value);
         char buffer[65536];
@@ -248,7 +330,7 @@ struct doc_session
             }
             for (auto &line : send)
                 if (!wire::write_all(renderer.input.value, line.data(), line.size()))
-                    throw std::runtime_error("Renderer control channel closed");
+                    throw RendererLost("Renderer control channel closed");
             DWORD available = 0;
             if (!PeekNamedPipe(renderer.output.value, nullptr, 0, nullptr, &available, nullptr))
                 break;
@@ -263,7 +345,7 @@ struct doc_session
             receive(bytes, buffer, n);
         }
         GetExitCodeProcess(renderer.process.value, &code);
-        throw std::runtime_error("Renderer exited " + std::to_string(code) + ": " + contents(temp / L"runtime.log") +
+        throw RendererLost("Renderer exited " + std::to_string(code) + ": " + contents(temp / L"runtime.log") +
                                  contents(temp / L"cef.log"));
 #else
         runMac();
@@ -301,9 +383,13 @@ void doc_session::runMac()
         pollfd fd{converter.channel.fd, POLLIN, 0};
         while (!cancelled())
         {
-            if (poll(&fd, 1, 50) <= 0)
+            auto ready = poll(&fd, 1, 50);
+            if (ready == 0 || (ready < 0 && errno == EINTR))
                 continue;
+            check(ready > 0, "converter poll");
             auto n = read(fd.fd, buffer, sizeof buffer);
+            if (n < 0 && errno == EINTR)
+                continue;
             if (n <= 0)
                 break;
             lines.append(buffer, n);
@@ -314,11 +400,22 @@ void doc_session::runMac()
                     event("progress", lines.substr(17, end - 17));
                 lines.erase(0, end + 1);
             }
+            if (lines.size() > 65536)
+                lines.clear();
         }
         if (cancelled())
             return;
         int status = 0;
-        auto done = waitpid(converter.pid, &status, 0);
+        pid_t done;
+        for (;;)
+        {
+            done = waitpid(converter.pid, &status, WNOHANG);
+            if (done > 0 || (done < 0 && errno != EINTR))
+                break;
+            if (cancelled())
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
         if (done > 0)
             converter.pid = -1;
         if (done < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
@@ -336,7 +433,7 @@ void doc_session::runMac()
     event("loading", "render");
     Child renderer;
     renderer.start(runtime / "renderer/doc2obs-render.app/Contents/MacOS/doc2obs-render",
-                   {url, name.string(), std::to_string(w), std::to_string(h), std::to_string(fps),
+                   {liveUrl(url), name.string(), std::to_string(w), std::to_string(h), std::to_string(fps),
                     (temp / "cef").string()}, log);
     pollfd fd{renderer.channel.fd, POLLIN, 0};
     std::vector<char> bytes;
@@ -348,14 +445,18 @@ void doc_session::runMac()
             send.swap(commands);
         }
         for (const auto &line : send)
-            check(wire::write_all(fd.fd, line.data(), line.size()), "Renderer channel closed");
-        if (poll(&fd, 1, 5) <= 0)
+            if (!wire::write_all(fd.fd, line.data(), line.size()))
+                throw RendererLost("Renderer channel closed");
+        auto ready = poll(&fd, 1, 5);
+        if (ready == 0 || (ready < 0 && errno == EINTR))
             continue;
+        if (ready < 0)
+            throw RendererLost("Renderer poll failed");
         auto n = read(fd.fd, buffer, sizeof buffer);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
-            throw std::runtime_error("Renderer exited: " + contents(log) + contents(temp / "cef.log"));
+            throw RendererLost("Renderer exited: " + contents(log) + contents(temp / "cef.log"));
         receive(bytes, buffer, n);
     }
 }
@@ -363,8 +464,13 @@ void doc_session::runMac()
 
 doc_session *doc_open(const char *runtime, const char *file, int w, int h, int fps, const doc_callbacks *cb)
 {
-    if (!runtime || !file || !cb || cb->size != sizeof(*cb) || w < 1 || h < 1 || w > 4096 || h > 4096 || fps < 1 ||
-        fps > 60)
+    return doc_open_at(runtime, file, w, h, fps, 0, 0, cb);
+}
+doc_session *doc_open_at(const char *runtime, const char *file, int w, int h, int fps, int page, int step,
+                         const doc_callbacks *cb)
+{
+    if (page < 0 || step < 0 || !runtime || !file || !cb || cb->size != sizeof(*cb) || w < 1 || h < 1 ||
+        w > 4096 || h > 4096 || fps < 1 || fps > 60)
         return nullptr;
     try
     {
@@ -375,6 +481,8 @@ doc_session *doc_open(const char *runtime, const char *file, int w, int h, int f
         s->w = w;
         s->h = h;
         s->fps = fps;
+        s->resumePage = page;
+        s->resumeStep = step;
 #ifdef _WIN32
         s->job.reset(CreateJobObjectW(nullptr, nullptr));
         check(s->job.value != nullptr, "job");
@@ -382,27 +490,7 @@ doc_session *doc_open(const char *runtime, const char *file, int w, int h, int f
         lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         check(SetInformationJobObject(s->job.value, JobObjectExtendedLimitInformation, &lim, sizeof lim), "job limit");
 #endif
-        s->thread = std::thread([p = s.get()] {
-            try
-            {
-                p->run();
-            }
-            catch (const std::exception &e)
-            {
-                int pending;
-                {
-                    std::lock_guard lock(p->mutex);
-                    if (p->stopped)
-                        return;
-                    p->finished = true;
-                    pending = p->pendingImage;
-                    p->state = {};
-                }
-                if (pending && p->cb.image)
-                    p->cb.image(p->cb.user, pending, nullptr, 0);
-                p->event("error", e.what());
-            }
-        });
+        s->thread = std::thread(&doc_session::worker, s.get());
         return s.release();
     }
     catch (...)

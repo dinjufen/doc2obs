@@ -20,7 +20,9 @@ MODULE_EXPORT const char *obs_module_description(void)
 struct Source
 {
     obs_source_t *source;
-    std::mutex lock;
+    std::mutex lock, updateLock;
+    int page = 0, step = 0;
+    bool reload = false;
     std::string path;
     int width = 0, height = 0, fps = 0;
     uint64_t generation = 0;
@@ -79,29 +81,47 @@ static void event(void *data, const char *kind, const char *payload)
 static void update(void *data, obs_data_t *settings)
 {
     auto *s = static_cast<Source *>(data);
+    // A close joins callbacks that use lock. Serialize replacement separately.
+    std::lock_guard updating(s->updateLock);
     std::string path = obs_data_get_string(settings, "file");
     int w = int(obs_data_get_int(settings, "width")), h = int(obs_data_get_int(settings, "height")),
         fps = int(obs_data_get_int(settings, "fps"));
     doc_session *old = nullptr;
     {
         std::lock_guard guard(s->lock);
-        if (s->path == path && s->width == w && s->height == h && s->fps == fps)
+        if (!s->reload && !s->failed && s->path == path && s->width == w && s->height == h && s->fps == fps)
             return;
         ++s->generation;
-        s->failed = false;
-        s->completed_request = 0;
-        s->image.clear();
-        s->path = path;
-        s->width = w;
-        s->height = h;
-        s->fps = fps;
+        s->reload = false;
         std::swap(old, s->session);
     }
     doc_close(old);
     obs_source_output_video(s->source, nullptr);
+    std::lock_guard guard(s->lock);
+    s->failed = false;
+    s->completed_request = 0;
+    s->image.clear();
+    if (path != s->path)
+    {
+        const bool restoring = s->generation == 1 && path == obs_data_get_string(settings, "resume_file");
+        s->page = restoring ? int(obs_data_get_int(settings, "resume_page")) : 0;
+        s->step = restoring ? int(obs_data_get_int(settings, "resume_step")) : 0;
+        if (s->page <= 0 || s->step < 0)
+            s->page = s->step = 0;
+    }
+    s->path = path;
+    s->width = w;
+    s->height = h;
+    s->fps = fps;
     if (path.empty())
         return;
     doc_callbacks cb{};
+    cb.state = [](void *data, const doc_state *position) {
+        auto *s = static_cast<Source *>(data);
+        std::lock_guard guard(s->lock);
+        s->page = position->page;
+        s->step = position->step;
+    };
     cb.size = sizeof cb;
     cb.user = s;
     cb.image = [](void *data, int id, const uint8_t *png, uint32_t size) {
@@ -115,8 +135,8 @@ static void update(void *data, obs_data_t *settings)
     cb.video = video;
     cb.audio = audio;
     cb.event = event;
-    std::lock_guard guard(s->lock);
-    s->session = doc_open(obs_get_module_data_path(obs_current_module()), path.c_str(), w, h, fps, &cb);
+    s->session = doc_open_at(obs_get_module_data_path(obs_current_module()), path.c_str(), w, h, fps,
+                             s->page, s->step, &cb);
     if (!s->session)
         blog(LOG_ERROR, "[doc2obs] Could not open native session");
 }
@@ -145,6 +165,15 @@ static bool control(obs_properties_t *, obs_property_t *p, void *data)
     auto *s = static_cast<Source *>(data);
     if (!s)
         return false;
+    if (!strcmp(obs_property_name(p), "reload"))
+    {
+        {
+            std::lock_guard guard(s->lock);
+            s->reload = true;
+        }
+        obs_source_update(s->source, nullptr);
+        return false;
+    }
     auto *settings = obs_source_get_settings(s->source);
     int target = int(obs_data_get_int(settings, "target"));
     obs_data_release(settings);
@@ -166,6 +195,7 @@ static obs_properties_t *properties(void *data)
         p, "file", "本地文档", OBS_PATH_FILE,
         "Documents (*.doc *.docx *.pdf *.ppt *.pptx *.pps *.ppsx *.potx *.pptm *.odp *.odt *.rtf);;All files (*.*)",
         nullptr);
+    obs_properties_add_button2(p, "reload", "重新加载文档", control, s);
     doc_state pos{};
     if (s)
     {
@@ -193,6 +223,13 @@ bool obs_module_load()
     i.create = create;
     i.destroy = [](void *s) { delete static_cast<Source *>(s); };
     i.update = update;
+    i.save = [](void *data, obs_data_t *settings) {
+        auto *s = static_cast<Source *>(data);
+        std::lock_guard guard(s->lock);
+        obs_data_set_string(settings, "resume_file", s->path.c_str());
+        obs_data_set_int(settings, "resume_page", s->page);
+        obs_data_set_int(settings, "resume_step", s->step);
+    };
     i.get_properties = properties;
     i.get_defaults = [](obs_data_t *d) {
         obs_data_set_default_int(d, "width", 1280);

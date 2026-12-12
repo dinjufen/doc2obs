@@ -50,6 +50,7 @@ if ! command -v ffmpeg >/dev/null; then
 fi
 node scripts/make-media-fixture.mjs build/with-audio.pptx || status=1
 dist/sdk/bin/doc2obs-demo "$runtime" build/with-audio.pptx --media-test || status=1
+python3 scripts/test-stability.py dist || status=1
 bash scripts/test-macos-obs.sh || status=1
 if ((status)); then exit 1; fi
 mkdir -p release
