@@ -39,10 +39,12 @@ done
 codesign --force --deep --sign - "$app"
 codesign --force --sign - "$plugin"
 codesign --verify --deep --strict "$plugin"
-lipo -verify_arch arm64 "$plugin/Contents/MacOS/doc2obs"
+lipo "$plugin/Contents/MacOS/doc2obs" -verify_arch arm64
 otool -L "$plugin/Contents/MacOS/doc2obs"
-dist/sdk/bin/doc2obs-demo "$runtime" vendor/doc2h5/test/fixtures/pages.pdf --self-test
-dist/sdk/bin/doc2obs-demo "$runtime" vendor/doc2h5/test/fixtures/animations.pptx --self-test
-bash scripts/test-macos-obs.sh
+status=0
+dist/sdk/bin/doc2obs-demo "$runtime" vendor/doc2h5/test/fixtures/pages.pdf --self-test || status=1
+dist/sdk/bin/doc2obs-demo "$runtime" vendor/doc2h5/test/fixtures/animations.pptx --self-test || status=1
+bash scripts/test-macos-obs.sh || status=1
+if ((status)); then exit 1; fi
 mkdir -p release
 ditto -c -k --sequesterRsrc dist "release/doc2obs-$version-macos-arm64.zip"

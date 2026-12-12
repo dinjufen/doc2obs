@@ -28,4 +28,5 @@ for i in {1..60}; do
   sleep 1
 done
 tail -100 host.log
+if [[ -d "$config/logs" ]]; then tail -80 "$config"/logs/*.txt; fi
 exit 1
