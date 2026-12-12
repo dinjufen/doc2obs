@@ -33,8 +33,13 @@
         g.node = node;
         input.connect(node);
         node.connect(ctx.destination);
+        // The Mac output clock renders a buffer ahead of presentation.
+        // Account for that lead up to the span already in this PCM block.
+        // A sinkless context has no device queue.
+        const lead = mac ? Math.min(ctx.baseLatency, 1024 / ctx.sampleRate) : 0;
         node.port.onmessage = ({data}) => {
-          if (graph === g) window.doc2obsEvent('pcm',data.samples,data.frame,ctx.currentTime);
+          if (graph === g) window.doc2obsEvent('pcm',data.samples,data.frame,
+            Math.max(data.frame / ctx.sampleRate, ctx.currentTime - lead));
         };
         node.onprocessorerror = () => {
           if (graph === g) send('error','Document audio processor stopped');

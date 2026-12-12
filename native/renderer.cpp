@@ -126,15 +126,6 @@ class Client final : public CefClient,
         using namespace std::chrono;
         epochOffset = int64_t(wire::now()) - duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
     }
-#ifdef __APPLE__
-    uint64_t nextPublish = 0;
-    int compositorRate() const
-    {
-        // A missed offscreen tick otherwise costs a whole output frame.
-        // Give the decoder two opportunities per frame, capped at 60 Hz.
-        return isPreview ? fps : std::min(60, fps * 2);
-    }
-#endif
     bool open()
     {
         CefWindowInfo win;
@@ -145,11 +136,7 @@ class Client final : public CefClient,
         win.external_begin_frame_enabled = !isPreview;
 #endif
         CefBrowserSettings settings;
-#ifdef __APPLE__
-        settings.windowless_frame_rate = compositorRate();
-#else
         settings.windowless_frame_rate = fps;
-#endif
         return CefBrowserHost::CreateBrowser(win, this, url, settings, nullptr, nullptr);
     }
     CefRefPtr<CefRenderHandler> GetRenderHandler() override
@@ -233,16 +220,6 @@ class Client final : public CefClient,
     {
         if (id || !ready || type != PET_VIEW || width != w || height != h)
             return;
-#ifdef __APPLE__
-        const auto paintTime = wire::now();
-        if (paintTime + 2000000ULL < nextPublish)
-        {
-            // Ask for a fresh paint at the deadline even if this was the
-            // final update before a pause or a static slide.
-            repaint = true;
-            return;
-        }
-#endif
         for (unsigned i = 0; i < wire::slots; i++)
         {
             auto slot = wire::slot(mapping, i, w, h);
@@ -252,10 +229,6 @@ class Client final : public CefClient,
             std::atomic_thread_fence(std::memory_order_seq_cst);
             wire::Frame frame{i, w, h, wire::now()};
             packet('V', &frame, sizeof frame);
-#ifdef __APPLE__
-            const auto interval = 1000000000ULL / fps;
-            nextPublish = (paintTime >= nextPublish + interval ? paintTime : nextPublish) + interval;
-#endif
             repaint = false;
             return;
         }
@@ -529,7 +502,7 @@ int main(int argc, char **argv)
     HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
 #else
     pollfd pipe{STDIN_FILENO, POLLIN, 0};
-    const auto period = 1000000000ULL / live->compositorRate();
+    const auto period = 1000000000ULL / fps;
     uint64_t nextTick = 0;
 #endif
     for (;;)
@@ -550,11 +523,6 @@ int main(int argc, char **argv)
             const auto now = wire::now();
             if (live->browser && now >= nextTick)
             {
-                if (live->repaint && now + 2000000ULL >= live->nextPublish)
-                {
-                    live->repaint = false;
-                    live->browser->GetHost()->Invalidate(PET_VIEW);
-                }
                 live->browser->GetHost()->SendExternalBeginFrame();
                 nextTick = (now - nextTick >= period ? now : nextTick) + period;
             }
@@ -577,9 +545,9 @@ int main(int argc, char **argv)
         }
         if (preview && preview->deadline && wire::now() > preview->deadline)
             preview->discardPreview();
-#ifdef _WIN32
         if (live->repaint && live->browser)
             live->browser->GetHost()->Invalidate(PET_VIEW);
+#ifdef _WIN32
         Sleep(2);
 #endif
     }
