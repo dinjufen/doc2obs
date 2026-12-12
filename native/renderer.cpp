@@ -2,11 +2,17 @@
 #include "include/cef_app.h"
 #include "include/cef_devtools_message_observer.h"
 #include "include/cef_parser.h"
+#ifdef _WIN32
 #include "include/cef_sandbox_win.h"
+#include <shellapi.h>
+#else
+#include "mac-renderer.hpp"
+#endif
+#include <atomic>
 #include "wire.hpp"
 #include <chrono>
+#include <thread>
 #include <mutex>
-#include <shellapi.h>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -18,7 +24,11 @@ void packet(unsigned type, const void *data, size_t size, const void *more = nul
 {
     wire::Header header{type, uint32_t(size + extra)};
     std::lock_guard lock(output_mutex);
+#ifdef _WIN32
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+#else
+    int out = STDOUT_FILENO;
+#endif
     wire::write_all(out, &header, sizeof header);
     wire::write_all(out, data, size);
     wire::write_all(out, more, extra);
@@ -159,10 +169,10 @@ class Client final : public CefClient,
         for (unsigned i = 0; i < wire::slots; i++)
         {
             auto slot = wire::slot(mapping, i, w, h);
-            if (InterlockedCompareExchange(&slot->busy, 1, 0))
+            if (!wire::acquire(slot))
                 continue;
             memcpy(slot + 1, bgra, size_t(w) * h * 4);
-            MemoryBarrier();
+            std::atomic_thread_fence(std::memory_order_seq_cst);
             wire::Frame frame{i, w, h, wire::now()};
             packet('V', &frame, sizeof frame);
             repaint = false;
@@ -320,6 +330,7 @@ void runCommand(const std::string &line, CefRefPtr<Client> live, CefRefPtr<Clien
     }
 }
 } // namespace
+#ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
 {
     CefMainArgs args(instance);
@@ -348,13 +359,51 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     LocalFree(argv);
     if (!CefInitialize(args, settings, app, sandbox.sandbox_info()))
         return 4;
+#else
+int main(int argc, char **argv)
+{
+    CefScopedLibraryLoader loader;
+    CefMainArgs args(argc, argv);
+    if (std::string(argv[0]).find(" Helper") != std::string::npos)
+    {
+        CefScopedSandboxContext sandbox;
+        if (!sandbox.Initialize(argc, argv) || !loader.LoadInHelper())
+            return 1;
+        return CefExecuteProcess(args, new App, nullptr);
+    }
+    if (argc != 7 || !loader.LoadInMain())
+        return 2;
+    [DocumentApplication sharedApplication];
+    CefSettings settings;
+    settings.windowless_rendering_enabled = true;
+    settings.log_severity = LOGSEVERITY_WARNING;
+    CefString(&settings.root_cache_path) = argv[6];
+    CefString(&settings.log_file) = std::string(argv[6]) + ".log";
+    int w = atoi(argv[3]), h = atoi(argv[4]), fps = atoi(argv[5]);
+    int map = open(argv[2], O_RDWR | O_CLOEXEC);
+    if (map < 0)
+        return 3;
+    auto view = mmap(nullptr, wire::map_size(w, h), PROT_READ | PROT_WRITE, MAP_SHARED, map, 0);
+    close(map);
+    if (view == MAP_FAILED)
+        return 3;
+    std::string url = argv[1];
+    CefRefPtr<App> app = new App;
+    if (!CefInitialize(args, settings, app, nullptr))
+        return 4;
+#endif
     CefRefPtr<Client> live = new Client(w, h, fps, 0, view, url), preview;
     if (!live->open())
         return 5;
     std::string input;
+#ifdef _WIN32
     HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+#else
+    pollfd pipe{STDIN_FILENO, POLLIN, 0};
+#endif
     for (;;)
     {
+#ifdef _WIN32
         CefDoMessageLoopWork();
         DWORD available = 0;
         if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr))
@@ -365,6 +414,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
             DWORD n = 0;
             if (!ReadFile(pipe, bytes, std::min<DWORD>(available, sizeof bytes), &n, nullptr))
                 break;
+#else
+        @autoreleasepool { CefDoMessageLoopWork(); }
+        if (poll(&pipe, 1, 2) > 0)
+        {
+            char bytes[4096];
+            auto n = read(pipe.fd, bytes, sizeof bytes);
+            if (n <= 0)
+                break;
+#endif
             input.append(bytes, n);
             size_t pos;
             while ((pos = input.find('\n')) != std::string::npos)
@@ -375,7 +433,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
         }
         if (live->repaint && live->browser)
             live->browser->GetHost()->Invalidate(PET_VIEW);
+#ifdef _WIN32
         Sleep(2);
+#endif
     }
     if (preview && preview->browser)
         preview->browser->GetHost()->CloseBrowser(true);
@@ -384,12 +444,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
     while (!live->ended || (preview && preview->browser))
     {
         CefDoMessageLoopWork();
-        Sleep(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     live = nullptr;
     preview = nullptr;
     CefShutdown();
+#ifdef _WIN32
     UnmapViewOfFile(view);
     CloseHandle(map);
+#else
+    munmap(view, wire::map_size(w, h));
+#endif
     return 0;
 }

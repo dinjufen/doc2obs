@@ -377,7 +377,7 @@ void frontendEvent(obs_frontend_event event, void *)
     }
 }
 } // namespace
-extern "C" __declspec(dllexport) void install_document_panel(const PanelApi *api)
+extern "C" Q_DECL_EXPORT void install_document_panel(const PanelApi *api)
 {
     if (!obs_frontend_get_main_window())
         return;
@@ -389,7 +389,7 @@ extern "C" __declspec(dllexport) void install_document_panel(const PanelApi *api
     }
     obs_frontend_add_event_callback(frontendEvent, nullptr);
 }
-extern "C" __declspec(dllexport) void remove_document_panel()
+extern "C" Q_DECL_EXPORT void remove_document_panel()
 {
     if (panel)
     {

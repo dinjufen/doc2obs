@@ -1,6 +1,8 @@
 #pragma once
 #include <stdint.h>
-#ifdef DOC2OBS_BUILD
+#if !defined(_WIN32)
+#define DOC_API __attribute__((visibility("default")))
+#elif defined(DOC2OBS_BUILD)
 #define DOC_API __declspec(dllexport)
 #elif defined(DOC2OBS_STATIC)
 #define DOC_API
@@ -38,7 +40,7 @@ extern "C"
         void (*event)(void *, const char *kind, const char *utf8_payload);
         void (*image)(void *, int request_id, const uint8_t *png, uint32_t bytes);
     } doc_callbacks;
-    // UTF-8 paths. runtime holds node.exe, converter/ and renderer/. Opens asynchronously.
+    // UTF-8 paths. runtime holds Node, converter/ and renderer/. Opens asynchronously.
     // Pointers passed to callbacks are borrowed until return. Callbacks run on the session thread.
     // doc_close joins this thread. Call it from the owner thread, outside callbacks.
     DOC_API doc_session *doc_open(const char *runtime, const char *file, int width, int height, int fps,

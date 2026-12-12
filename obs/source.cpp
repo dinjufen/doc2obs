@@ -6,7 +6,12 @@
 #include <obs-module.h>
 #include <string>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#else
+extern "C" void install_document_panel(const PanelApi *);
+extern "C" void remove_document_panel();
+#endif
 OBS_DECLARE_MODULE()
 MODULE_EXPORT const char *obs_module_description(void)
 {
@@ -204,6 +209,7 @@ bool obs_module_load()
         }
     };
     obs_register_source(&i);
+    blog(LOG_INFO, "doc2obs: module registered");
     return true;
 }
 
@@ -269,6 +275,7 @@ static const PanelApi panel_api{
         copy(context, png.data(), png.size());
         return true;
     }};
+#ifdef _WIN32
 static HMODULE panel_module;
 void obs_module_post_load()
 {
@@ -297,3 +304,7 @@ void obs_module_unload()
     FreeLibrary(panel_module);
     panel_module = nullptr;
 }
+#else
+void obs_module_post_load() { install_document_panel(&panel_api); }
+void obs_module_unload() { remove_document_panel(); }
+#endif

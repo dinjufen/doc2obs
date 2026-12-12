@@ -24,7 +24,7 @@ $plugin = New-Item -ItemType Directory -Path "$work/layout/doc2obs" -Force
 try {
     Copy-Item -LiteralPath "$distRoot/obs-plugins/64bit/doc2obs.dll" -Destination $plugin.FullName
     Copy-Item -LiteralPath "$distRoot/data/obs-plugins/doc2obs" -Destination "$plugin/data" -Recurse
-    foreach ($path in @('sdk','licenses','README.md','VERSION.txt')) {
+    foreach ($path in @('sdk','licenses','README.md','README.en.md','VERSION.txt')) {
         Copy-Item -LiteralPath (Join-Path $distRoot $path) -Destination $plugin.FullName -Recurse
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem

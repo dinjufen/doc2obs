@@ -45,7 +45,9 @@ else:
     run("cmake", "--build", obs / "build_x64", "--config", "Release",
         "--target", "obs-frontend-api", "--parallel", "3")
     cef = obs / ".deps/cef_binary_6533_windows_x64"
-    run("cmake", "-S", cef, "-B", cef / "build", "-A", "x64",
+    if (cef / "build/libcef_dll_wrapper/Release/libcef_dll_wrapper.lib").exists():
+        raise SystemExit(0)
+    run("cmake", "--fresh", "-S", cef, "-B", cef / "build", "-A", "x64",
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DPROJECT_ARCH=x86_64")
     run("cmake", "--build", cef / "build", "--config", "Release",
         "--target", "libcef_dll_wrapper", "--parallel", "3")

@@ -4,6 +4,12 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 const [input, output, cache] = process.argv.slice(2);
+if (basename(input) === 'stage.html') {
+  await access(input);
+  await access(join(input, '..', 'manifest.json'));
+  await writeFile(output, pathToFileURL(input).href);
+  process.exit(0);
+}
 await mkdir(cache,{recursive:true});
 const stage = await readFile(new URL('./stage.js',import.meta.url));
 const key = createHash('sha256').update('doc2obs-2:383db936').update(stage).update(basename(input)).update(await readFile(input)).digest('hex');

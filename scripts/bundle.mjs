@@ -50,4 +50,4 @@ await esbuild.build({
   }}],
 });
 await cp(join(root,'converter'),join(out,'converter'),{recursive:true});
-await copyFile(process.execPath,join(out,'node.exe'));
+await copyFile(process.execPath,join(out,process.platform === 'win32' ? 'node.exe' : 'node'));

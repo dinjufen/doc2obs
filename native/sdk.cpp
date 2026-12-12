@@ -1,15 +1,20 @@
 #include "doc2obs.h"
+#ifdef _WIN32
 #include "process.hpp"
+#include <objbase.h>
+#include <shlwapi.h>
+#else
+#include "mac-process.hpp"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <deque>
 #include <fstream>
 #include <mutex>
-#include <objbase.h>
-#include <shlwapi.h>
 #include <sstream>
 #include <thread>
 
+#ifdef _WIN32
 static std::wstring unique_name()
 {
     GUID id{};
@@ -19,6 +24,7 @@ static std::wstring unique_name()
     StringFromGUID2(id, text, 40);
     return text;
 }
+#endif
 static std::string contents(const fs::path &p)
 {
     std::ifstream in(p, std::ios::binary);
@@ -29,7 +35,9 @@ struct doc_session
     doc_callbacks cb{};
     fs::path runtime, file;
     int w, h, fps;
+#ifdef _WIN32
     Handle job, mapping;
+#endif
     void *view = nullptr;
     std::mutex mutex;
     doc_state state{};
@@ -42,19 +50,26 @@ struct doc_session
         {
             std::lock_guard lock(mutex);
             stopped = true;
+#ifdef _WIN32
             if (job.value)
                 TerminateJobObject(job.value, 0);
+#endif
         }
         if (thread.joinable())
             thread.join();
         if (view)
+#ifdef _WIN32
             UnmapViewOfFile(view);
+#else
+            munmap(view, wire::map_size(w, h));
+#endif
     }
     void event(const char *kind, const std::string &s)
     {
         if (cb.event)
             cb.event(cb.user, kind, s.c_str());
     }
+#ifdef _WIN32
     void start(Child &c, const fs::path &exe, const std::vector<std::wstring> &args, HANDLE log)
     {
         std::lock_guard lock(mutex);
@@ -62,6 +77,7 @@ struct doc_session
             throw std::runtime_error("closed");
         c.start(exe, args, job.value, log);
     }
+#endif
     int enqueue(std::string line, int target = 0, int request = 0)
     {
         std::lock_guard lock(mutex);
@@ -85,7 +101,7 @@ struct doc_session
             doc_frame frame{reinterpret_cast<uint8_t *>(slot + 1), w, h, w * 4, f.time};
             if (cb.video)
                 cb.video(cb.user, &frame);
-            InterlockedExchange(&slot->busy, 0);
+            wire::release(slot);
         }
         else if (type == 'A' && size >= sizeof(wire::Sound))
         {
@@ -124,8 +140,29 @@ struct doc_session
         else if (type == 'M' || type == 'E' || type == 'W')
             event(type == 'M' ? "media" : type == 'E' ? "error" : "warning", {data, size});
     }
+    void receive(std::vector<char> &bytes, const char *buffer, size_t n)
+    {
+        bytes.insert(bytes.end(), buffer, buffer + n);
+        size_t used = 0;
+        while (bytes.size() - used >= sizeof(wire::Header))
+        {
+            wire::Header hdr;
+            memcpy(&hdr, bytes.data() + used, sizeof hdr);
+            if (hdr.size > 80 * 1024 * 1024)
+                throw std::runtime_error("Invalid renderer packet");
+            if (bytes.size() - used - sizeof hdr < hdr.size)
+                break;
+            deliver(hdr.kind, bytes.data() + used + sizeof hdr, hdr.size);
+            used += sizeof hdr + hdr.size;
+        }
+        bytes.erase(bytes.begin(), bytes.begin() + used);
+    }
+#ifdef __APPLE__
+    void runMac();
+#endif
     void run()
     {
+#ifdef _WIN32
         const auto id = unique_name();
         const auto temp = fs::temp_directory_path() / (L"doc2obs-" + id);
         fs::create_directories(temp);
@@ -223,26 +260,106 @@ struct doc_session
             }
             if (!ReadFile(renderer.output.value, buffer, std::min<DWORD>(available, sizeof buffer), &n, nullptr))
                 break;
-            bytes.insert(bytes.end(), buffer, buffer + n);
-            size_t used = 0;
-            while (bytes.size() - used >= sizeof(wire::Header))
-            {
-                wire::Header hdr;
-                memcpy(&hdr, bytes.data() + used, sizeof hdr);
-                if (hdr.size > 80 * 1024 * 1024)
-                    throw std::runtime_error("Invalid renderer packet");
-                if (bytes.size() - used - sizeof hdr < hdr.size)
-                    break;
-                deliver(hdr.kind, bytes.data() + used + sizeof hdr, hdr.size);
-                used += sizeof hdr + hdr.size;
-            }
-            bytes.erase(bytes.begin(), bytes.begin() + used);
+            receive(bytes, buffer, n);
         }
         GetExitCodeProcess(renderer.process.value, &code);
         throw std::runtime_error("Renderer exited " + std::to_string(code) + ": " + contents(temp / L"runtime.log") +
                                  contents(temp / L"cef.log"));
+#else
+        runMac();
+#endif
     }
 };
+
+#ifdef __APPLE__
+void doc_session::runMac()
+{
+    auto pattern = (fs::temp_directory_path() / "doc2obs-XXXXXX").string();
+    check(mkdtemp(pattern.data()) != nullptr, "session directory");
+    const fs::path temp(pattern);
+    struct Cleanup
+    {
+        fs::path path;
+        ~Cleanup()
+        {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } cleanup{temp};
+    const auto log = temp / "runtime.log";
+    auto cancelled = [&] {
+        std::lock_guard lock(mutex);
+        return stopped;
+    };
+    char buffer[65536];
+    event("loading", "convert");
+    {
+        Child converter;
+        converter.start(runtime / "node", {(runtime / "converter/convert.mjs").string(), file.string(),
+                        (temp / "url").string(), (fs::temp_directory_path() / "doc2obs-cache").string()}, log);
+        std::string lines;
+        pollfd fd{converter.channel.fd, POLLIN, 0};
+        while (!cancelled())
+        {
+            if (poll(&fd, 1, 50) <= 0)
+                continue;
+            auto n = read(fd.fd, buffer, sizeof buffer);
+            if (n <= 0)
+                break;
+            lines.append(buffer, n);
+            size_t end;
+            while ((end = lines.find('\n')) != std::string::npos)
+            {
+                if (lines.compare(0, 17, "doc2obs-progress ") == 0)
+                    event("progress", lines.substr(17, end - 17));
+                lines.erase(0, end + 1);
+            }
+        }
+        if (cancelled())
+            return;
+        int status = 0;
+        auto done = waitpid(converter.pid, &status, 0);
+        if (done > 0)
+            converter.pid = -1;
+        if (done < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
+            throw std::runtime_error("Conversion failed: " + contents(log));
+    }
+    const auto url = contents(temp / "url");
+    check(!url.empty(), "Missing document URL");
+    const auto name = temp / "frames";
+    Descriptor fileMap(open(name.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600));
+    const auto size = wire::map_size(w, h);
+    check(fileMap.fd >= 0 && ftruncate(fileMap.fd, size) == 0, "allocate video mapping");
+    auto memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fileMap.fd, 0);
+    check(memory != MAP_FAILED, "map video frames");
+    view = memory;
+    event("loading", "render");
+    Child renderer;
+    renderer.start(runtime / "renderer/doc2obs-render.app/Contents/MacOS/doc2obs-render",
+                   {url, name.string(), std::to_string(w), std::to_string(h), std::to_string(fps),
+                    (temp / "cef").string()}, log);
+    pollfd fd{renderer.channel.fd, POLLIN, 0};
+    std::vector<char> bytes;
+    while (!cancelled())
+    {
+        std::deque<std::string> send;
+        {
+            std::lock_guard lock(mutex);
+            send.swap(commands);
+        }
+        for (const auto &line : send)
+            check(wire::write_all(fd.fd, line.data(), line.size()), "Renderer channel closed");
+        if (poll(&fd, 1, 5) <= 0)
+            continue;
+        auto n = read(fd.fd, buffer, sizeof buffer);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            throw std::runtime_error("Renderer exited: " + contents(log) + contents(temp / "cef.log"));
+        receive(bytes, buffer, n);
+    }
+}
+#endif
 
 doc_session *doc_open(const char *runtime, const char *file, int w, int h, int fps, const doc_callbacks *cb)
 {
@@ -258,11 +375,13 @@ doc_session *doc_open(const char *runtime, const char *file, int w, int h, int f
         s->w = w;
         s->h = h;
         s->fps = fps;
+#ifdef _WIN32
         s->job.reset(CreateJobObjectW(nullptr, nullptr));
         check(s->job.value != nullptr, "job");
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{};
         lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         check(SetInformationJobObject(s->job.value, JobObjectExtendedLimitInformation, &lim, sizeof lim), "job limit");
+#endif
         s->thread = std::thread([p = s.get()] {
             try
             {

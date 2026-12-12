@@ -12,7 +12,11 @@ struct Results
     std::atomic<int> frames{0}, audio{0}, media{0}, images{0}, errors{0};
     std::mutex io;
 };
+#ifdef _WIN32
 int wmain(int argc, wchar_t **argv)
+#else
+int main(int argc, char **argv)
+#endif
 {
     if (argc < 3)
     {
@@ -96,7 +100,7 @@ int wmain(int argc, wchar_t **argv)
                 },
                 5);
         }
-        if (ok && std::wstring(argv[3]) == L"--media-test")
+        if (ok && std::filesystem::path(argv[3]) == "--media-test")
         {
             doc_goto(s, first.pages, 0);
             ok = wait([&] { return doc_get_state(s).page == first.pages; }, 5);
