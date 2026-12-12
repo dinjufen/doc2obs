@@ -227,9 +227,23 @@ def check_sync(sdk, file):
     with Session(sdk, file, 5, live) as a, Session(sdk, file, 1, idle) as b:
         a.wait(lambda: a.frames and a.pos[0] == 5, 120)
         b.wait(lambda: b.frames and b.pos[0] == 1, 120)
+        time.sleep(.5)  # Allow the initial poster and media metadata to settle.
         if not a.lib.doc_next_step(a.handle):
             raise RuntimeError('play command rejected')
-        a.wait(lambda: 'ended' in live.events or 'error' in live.events, 90)
+        start = time.monotonic()
+        report = 15
+
+        def complete():
+            nonlocal report
+            elapsed = time.monotonic() - start
+            done = 'ended' in live.events or 'error' in live.events
+            if done or elapsed >= report:
+                print(f'{elapsed:.1f}s: {a.frames} frames, {len(live.tones)} tones, '
+                      f'{len(live.flashes)} flashes, events {live.events}', flush=True)
+                report += 15
+            return done
+
+        a.wait(complete, 90)
         if b.errors or b.pos[0] != 1 or idle.events or idle.tones or idle.invalid:
             raise RuntimeError('second session interrupted')
     if live.tones and live.flashes:

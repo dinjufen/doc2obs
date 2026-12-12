@@ -234,29 +234,36 @@ struct doc_session
             ~Temp()
             {
                 std::error_code e;
-                for (int i = 0; i < 5; ++i)
+                // Chromium's cache files can remain mapped briefly even when
+                // job accounting already reports no active processes.
+                const auto until = GetTickCount64() + 750;
+                for (DWORD delay = 5; ; delay = std::min<DWORD>(delay * 2, 100))
                 {
                     fs::remove_all(p, e);
-                    if (!e)
+                    if (!e || GetTickCount64() >= until)
                         return;
-                    Sleep(10);
+                    Sleep(delay);
                 }
             }
         } cleaner{temp};
+        Child renderer;
         // TerminateJobObject is asynchronous. Drain CEF helpers before deleting their profile.
         struct Drain
         {
             HANDLE job;
+            Child &renderer;
             ~Drain()
             {
                 TerminateJobObject(job, 0);
+                if (renderer.process.value)
+                    WaitForSingleObject(renderer.process.value, 750);
                 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
                 const auto until = GetTickCount64() + 1500;
                 while (QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof info, nullptr)
                        && info.ActiveProcesses && GetTickCount64() < until)
                     Sleep(5);
             }
-        } drain{job.value};
+        } drain{job.value, renderer};
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         Handle log(CreateFileW((temp / L"runtime.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                                CREATE_ALWAYS, 0, nullptr));
@@ -310,7 +317,6 @@ struct doc_session
         check(mapping.value != nullptr, "video mapping");
         view = MapViewOfFile(mapping.value, FILE_MAP_ALL_ACCESS, 0, 0, 0);
         check(view != nullptr, "map video");
-        Child renderer;
         event("loading", "render");
         start(renderer, runtime / L"renderer/doc2obs-render.exe",
               {fs::u8path(liveUrl(url)).wstring(), mapName, std::to_wstring(w), std::to_wstring(h), std::to_wstring(fps),

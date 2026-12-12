@@ -34,7 +34,9 @@ try {
       "color=c=black:s=320x240:r=30:d=60,drawbox=color=white:t=fill:enable='"+on+"'",
       '-f','lavfi','-i',"aevalsrc=exprs='if("+on+",0.2*sin(2*PI*440*t),0)':s=48000:d=60",
       ...codec,'-threads','2','-b:v','900k','-minrate','900k','-maxrate','900k',
-      '-bufsize','900k','-x264-params','nal-hrd=cbr','-c:a','aac','-y',media]);
+      '-bufsize','900k','-x264-params','nal-hrd=cbr','-c:a','aac','-t','60','-y',media]);
+    const probe = spawnSync('ffmpeg',['-hide_banner','-i',media],{encoding:'utf8'});
+    console.log(probe.stderr.split('\n').filter(s => /Duration:|Video:|Audio:/.test(s)).join('\n'));
   } else {
     run('ffmpeg',['-loglevel','error',...video,'-f','lavfi','-i','sine=frequency=440:duration=3',...codec,'-c:a','aac','-y',media]);
   }

@@ -63,9 +63,20 @@
         event(el,type);
       },true);
     }
-    new MutationObserver(() => {
-      for (const el of active) if (!el.isConnected) {
-        el.pause(); mix?.(el,false); event(el,'stopped'); active.delete(el);
+    // A detached slide is never reused. Release its decoder and media buffers
+    // immediately, including paused and preloaded clips that never played.
+    const release = el => {
+      if (el.isConnected) return;
+      el.pause();
+      mix?.(el, false);
+      if (active.delete(el)) event(el, 'stopped');
+      el.removeAttribute('src');
+      el.load();
+    };
+    new MutationObserver(records => {
+      for (const record of records) for (const node of record.removedNodes) {
+        if (node instanceof HTMLMediaElement) release(node);
+        else if (node instanceof Element) node.querySelectorAll('video,audio').forEach(release);
       }
     }).observe(document.body,{childList:true,subtree:true});
   }
