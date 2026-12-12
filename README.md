@@ -6,11 +6,11 @@
 
 ## 安装插件
 
-下方文件名以 v0.2.1 为例，实际版本以发布页为准。在 [GitHub Releases](https://github.com/dinjufen/doc2obs/releases) 下载与系统对应的发布包。
+下方文件名以 v0.3.0 为例，实际版本以发布页为准。在 [GitHub Releases](https://github.com/dinjufen/doc2obs/releases) 下载与系统对应的发布包。
 
-- **OBS 33 正式安装版**：退出 OBS，双击 `doc2obs-0.2.1-windows-x64-Setup.exe`。插件安装到 `%ProgramData%\obs-studio\plugins\doc2obs`。更新时运行新版安装器。卸载时退出 OBS，在 Windows「已安装的应用」中卸载 doc2obs。
-- **OBS 33 便携版**：退出 OBS，将 `doc2obs-0.2.1-windows-x64-portable.zip` 内的整个 `doc2obs` 文件夹解压到便携 OBS 根目录的 `plugins\` 下。确认 `plugins\doc2obs\doc2obs.dll` 与 `plugins\doc2obs\data\` 同级。移除这个插件文件夹即可卸载。
-- **macOS arm64（Apple Silicon）**：退出 OBS，解压 `doc2obs-0.2.1-macos-arm64.zip`，将 `doc2obs.plugin` 复制到 `~/Library/Application Support/obs-studio/plugins/`。移走此插件包即可卸载。macOS 包使用本地临时签名，未经 Apple 公证。
+- **OBS 33 正式安装版**：退出 OBS，双击 `doc2obs-0.3.0-windows-x64-Setup.exe`。插件安装到 `%ProgramData%\obs-studio\plugins\doc2obs`。更新时运行新版安装器。卸载时退出 OBS，在 Windows「已安装的应用」中卸载 doc2obs。
+- **OBS 33 便携版**：退出 OBS，将 `doc2obs-0.3.0-windows-x64-portable.zip` 内的整个 `doc2obs` 文件夹解压到便携 OBS 根目录的 `plugins\` 下。确认 `plugins\doc2obs\doc2obs.dll` 与 `plugins\doc2obs\data\` 同级。移除这个插件文件夹即可卸载。
+- **macOS arm64（Apple Silicon）**：退出 OBS，解压 `doc2obs-0.3.0-macos-arm64.zip`，将 `doc2obs.plugin` 复制到 `~/Library/Application Support/obs-studio/plugins/`。移走此插件包即可卸载。macOS 包使用本地临时签名，未经 Apple 公证。
 - **从旧目录迁移**：如果曾将 v0.2.0 装到 OBS 根目录的 `obs-plugins\64bit\doc2obs.dll` 和 `data\obs-plugins\doc2obs\`，请在退出 OBS 后移走这两个旧版项目，避免卸载新版后 OBS 又加载旧版。OBS 32 的安装目录布局不同，从源码构建后可用 `dist\install-obs.ps1 -ObsDirectory <OBS 根目录>` 安装。
 
 ## 播放与控制
@@ -20,6 +20,8 @@
 第一次选中文档时，右侧会出现 **文档缩略图**。点击缩略图即可跳页，高亮跟随当前页。面板可以拖动，也可以从 **停靠窗口 → 文档缩略图** 再次打开。关闭来源工具栏时，面板内也提供播放控件。每次只控制一个选中的文档源；工作室模式跟随预览场景。翻页和选页均在主界面完成。需要点击课件里的形状或嵌入视频时，右击来源打开“交互”。
 
 从 v0.3.0 开始，OBS 保存场景集合时会记录当前文档的页码和动画步骤。重新打开同一路径时恢复位置，切换到其他文件则从默认页开始。文档内容有更新，或打开失败后修复了文件，可以在来源属性中点击 **重新加载文档**。恢复位置不包含音视频播放进度。
+
+文档源在画面变化时提交新帧。OBS 直接显示最新帧，避免静态页的停留时间延迟后续视频。新转换的文档使用独立的本地播放器，按采样时钟混合音频。若混音器初始化失败，日志会提示已回退到浏览器音频捕获。旧的 `stage.html` 包继续使用原有的播放脚本，建议重新打开源文档以使用新版混音器。
 
 设置中的快捷键按源实例绑定。声音进入该源的 OBS 混音通道，源信号 `document_media(string json)` 提供媒体事件。
 
@@ -49,7 +51,7 @@ macOS 下链接 `sdk/bin/libdoc2obs-sdk.dylib`，运行时目录为 `doc2obs.plu
 | doc_next_step / doc_prev_step / doc_next_page | 分别按步骤或整页导航。顺序播放跳过隐藏页，显式跳转保留原始页码 |
 | doc_goto / doc_click | 跳到指定页及动画步，或传入源画布像素坐标触发交互。步骤从 0 开始，播放器将超出本页步骤数的值限制到最后一步 |
 | doc_page_image | 按页码、步骤和尺寸异步取得 PNG。步骤 -1 表示最终状态。缩略图使用较小的尺寸。每个会话同时受理一个图片请求，返回 0 表示未受理 |
-| video / audio 回调 | 画面变化时返回 BGRA、步幅和尺寸。音频为双声道交错 float32，附实际采样率、样本帧数。两者时间戳使用 单调时钟的纳秒值 |
+| video / audio 回调 | 画面变化时返回 BGRA、步幅和尺寸。音频为双声道交错 float32，附实际采样率、样本帧数。两者时间戳使用单调时钟的纳秒值 |
 | state / event / image 回调 | 播放器状态变化、加载阶段、转换进度、告警、错误、媒体事件和请求的图片。媒体 JSON 提供对象 ID、原始页码、类型、动作及媒体时间（秒） |
 
 v0.3.0 增加 `doc_open_at`，可在打开文档时指定页码（从 1 开始）和动画步骤（从 0 开始）。原有 `doc_open` 用法不变。已就绪的渲染进程异常退出时，每个会话最多自动重启一次。SDK 先用空结果结束未完成的取图请求，发出 `recovering` 事件，丢弃旧的排队命令，再按最后一次确认的位置重新加载。收到新的 `state` 后再发送命令。转换失败或再次崩溃会触发 `error`，宿主可在回调之外关闭并重开会话。
@@ -112,9 +114,11 @@ cmake --install build --config Debug --component Panel --prefix dist
 
 ## 回归验证
 
-在完成构建并暂存到 `dist` 后，运行 `python scripts/test-stability.py dist`（macOS 使用 `python3`）。脚本使用 Python 标准库调用原生 SDK，检查损坏文件、提前关闭、双实例打开 120 页 PDF、跳页、缩略图及全尺寸取图。可加 `--seconds 360` 持续测试 6 分钟。两个平台的打包任务都运行短测试。
+在完成构建并暂存到 `dist` 后，运行 `python scripts/test-stability.py dist`（macOS 使用 `python3`）。脚本使用 Python 标准库调用原生 SDK，检查损坏文件、提前关闭、双实例打开 120 页 PDF、跳页、缩略图及全尺寸取图。可加 `--seconds 360` 持续测试 6 分钟。两个平台打包时还会生成一段 60 秒的嵌入视频，每秒同步闪白并播放一次 440 Hz 提示音。测试比对视频和 PCM 时间戳，同时确认另一会话保持静音。在安装 FFmpeg 后，可用以下命令复测。
 
 ```powershell
+node scripts/make-media-fixture.mjs sync.pptx --sync
+python scripts/test-stability.py dist --sync sync.pptx
 node scripts/make-media-fixture.mjs with-audio.pptx
 .\dist\sdk\bin\doc2obs-demo.exe .\dist\data\obs-plugins\doc2obs with-audio.pptx --media-test
 ```

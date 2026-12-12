@@ -13,7 +13,8 @@ if (basename(input) === 'stage.html') {
 }
 await mkdir(cache,{recursive:true});
 const stage = await readFile(new URL('./stage.js',import.meta.url));
-const hash = createHash('sha256').update('doc2obs-2:383db936').update(stage).update(basename(input));
+const mixer = await readFile(new URL('./audio-worklet.js',import.meta.url));
+const hash = createHash('sha256').update('doc2obs-2:383db936').update(stage).update(mixer).update(basename(input));
 for await (const chunk of createReadStream(input)) hash.update(chunk);
 const key = hash.digest('hex');
 const bundle = join(cache,key);
@@ -27,9 +28,10 @@ try { await access(entry); } catch {
     }});
     if (!m.pages.length) throw Error('Empty document');
     await copyFile(new URL('./stage.js',import.meta.url),join(tmp,'stage.js'));
+    await writeFile(join(tmp,'audio-worklet.js'), mixer);
     const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self' data:; font-src 'self' data:; media-src 'self' data:; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'"><style>html,body,#stage{margin:0;height:100%;overflow:hidden;background:black}</style><div id="stage"></div><script src="manifest.js"></script>${m.fonts?.length?'<script src="fonts.js"></script>':''}<script src="assets/doc2h5-player.js"></script><script src="stage.js"></script>`;
     await writeFile(join(tmp,'stage.html'),html);
     try { await rename(tmp,bundle); } catch (err) { await access(entry).catch(()=>{throw err;}); }
   } finally { await rm(tmp,{recursive:true,force:true}); }
 }
-await writeFile(output,pathToFileURL(entry).href);
+await writeFile(output,entry);

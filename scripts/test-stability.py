@@ -1,5 +1,7 @@
 """Exercise the packaged C ABI on a generated PDF. Requires Python 3, no extra packages."""
 import argparse
+import json
+import statistics
 import ctypes as c
 from pathlib import Path
 import struct
@@ -39,7 +41,18 @@ class State(c.Structure):
     _fields_ = [(key, c.c_int) for key in ('page', 'pages', 'step', 'steps', 'end')]
 
 
-Video = c.CFUNCTYPE(None, c.c_void_p, c.c_void_p)
+class Frame(c.Structure):
+    _fields_ = [('pixels', c.c_void_p), ('w', c.c_int), ('h', c.c_int),
+                ('stride', c.c_int), ('pts', c.c_uint64)]
+
+
+class Audio(c.Structure):
+    _fields_ = [('samples', c.POINTER(c.c_float)), ('frames', c.c_int),
+                ('channels', c.c_int), ('rate', c.c_int), ('pts', c.c_uint64)]
+
+
+Video = c.CFUNCTYPE(None, c.c_void_p, c.POINTER(Frame))
+Sound = c.CFUNCTYPE(None, c.c_void_p, c.POINTER(Audio))
 Change = c.CFUNCTYPE(None, c.c_void_p, c.POINTER(State))
 Event = c.CFUNCTYPE(None, c.c_void_p, c.c_char_p, c.c_char_p)
 Image = c.CFUNCTYPE(None, c.c_void_p, c.c_int, c.c_void_p, c.c_uint32)
@@ -47,7 +60,7 @@ Image = c.CFUNCTYPE(None, c.c_void_p, c.c_int, c.c_void_p, c.c_uint32)
 
 class Callbacks(c.Structure):
     _fields_ = [('size', c.c_uint32), ('user', c.c_void_p), ('video', Video),
-                ('audio', c.c_void_p), ('state', Change), ('event', Event), ('image', Image)]
+                ('audio', Sound), ('state', Change), ('event', Event), ('image', Image)]
 
 
 def bind(dist):
@@ -57,6 +70,7 @@ def bind(dist):
     lib = c.CDLL(str(sdk))
     lib.doc_open_at.restype = c.c_void_p
     lib.doc_open_at.argtypes = [c.c_char_p, c.c_char_p] + [c.c_int]*5 + [c.POINTER(Callbacks)]
+    lib.doc_next_step.argtypes = [c.c_void_p]
     lib.doc_goto.argtypes = [c.c_void_p, c.c_int, c.c_int]
     lib.doc_page_image.argtypes = [c.c_void_p] + [c.c_int]*5
     lib.doc_close.argtypes = [c.c_void_p]
@@ -65,7 +79,7 @@ def bind(dist):
 
 
 class Session:
-    def __init__(self, sdk, file, page=0):
+    def __init__(self, sdk, file, page=0, probe=None):
         self.lib, runtime = sdk
         self.pos = (0, 0, 0)
         self.frames = 0
@@ -74,19 +88,30 @@ class Session:
 
         def video(_, frame):
             self.frames += 1
+            if probe:
+                probe.video(frame.contents)
+
+        def audio(_, block):
+            if probe:
+                probe.audio(block.contents)
 
         def state(_, ptr):
             s = ptr.contents
             self.pos = (s.page, s.pages, s.step)
 
         def event(_, kind, payload):
+            if probe:
+                if kind == b'media':
+                    probe.events.append(json.loads(payload)['event'])
+                if kind == b'recovering' or (kind == b'warning' and b'browser audio capture' in payload):
+                    self.errors.append(payload.decode(errors='replace'))
             if kind == b'error':
                 self.errors.append(payload.decode(errors='replace'))
 
         def image(_, request, png, size):
             self.image = (request, c.string_at(png, size) if size else b'')
 
-        self.cb = Callbacks(c.sizeof(Callbacks), None, Video(video), None,
+        self.cb = Callbacks(c.sizeof(Callbacks), None, Video(video), Sound(audio),
                             Change(state), Event(event), Image(image))
         self.handle = self.lib.doc_open_at(runtime, str(file).encode(), 1280, 720, 30, page, 0, c.byref(self.cb))
         if not self.handle:
@@ -158,10 +183,78 @@ def exercise(sdk, directory, seconds):
               f'{a.frames} live frames, {time.monotonic()-start:.1f}s', flush=True)
 
 
+class SyncProbe:
+    """Measure content onsets in SDK timestamps, not Python callback arrival times."""
+    def __init__(self):
+        self.flashes, self.tones, self.events = [], [], []
+        self.black_since = None
+        self.invalid = False
+        self.last_audio = 0
+        self.last_tone = 0
+
+    def video(self, f):
+        if (f.w, f.h) != (1280, 720):
+            self.invalid = True
+            return
+        # Interior of the embedded video on slide 5. Ignore the poster before playback.
+        pixel = c.c_uint8.from_address(f.pixels + 360*f.stride + 860*4).value
+        if 'playing' not in self.events or 'ended' in self.events:
+            return
+        if pixel < 80:
+            if self.black_since is None:
+                self.black_since = f.pts
+        elif pixel > 180:
+            # A flash follows sustained black. Exclude a poster during startup.
+            if self.black_since is not None and f.pts - self.black_since >= 150_000_000:
+                self.flashes.append(f.pts)
+            self.black_since = None
+
+    def audio(self, a):
+        if a.channels != 2 or a.rate != 48000 or a.pts <= self.last_audio:
+            self.invalid = True
+            return
+        self.last_audio = a.pts
+        for i in range(a.frames):
+            if abs(a.samples[i*2]) > .03:
+                if a.pts - self.last_tone > 350_000_000:
+                    self.tones.append(a.pts + round(i * 1e9 / a.rate))
+                self.last_tone = a.pts
+                break
+
+
+def check_sync(sdk, file):
+    live, idle = SyncProbe(), SyncProbe()
+    with Session(sdk, file, 5, live) as a, Session(sdk, file, 1, idle) as b:
+        a.wait(lambda: a.frames and a.pos[0] == 5, 120)
+        b.wait(lambda: b.frames and b.pos[0] == 1, 120)
+        if not a.lib.doc_next_step(a.handle):
+            raise RuntimeError('play command rejected')
+        a.wait(lambda: 'ended' in live.events or 'error' in live.events, 90)
+        if b.errors or b.pos[0] != 1 or idle.events or idle.tones or idle.invalid:
+            raise RuntimeError('second session interrupted')
+    if live.tones and live.flashes:
+        print('First/last video minus audio (ms):',
+              round((live.flashes[0]-live.tones[0])/1e6, 1),
+              round((live.flashes[-1]-live.tones[-1])/1e6, 1), flush=True)
+    if live.invalid or 'error' in live.events or len(live.tones) != 60 or len(live.flashes) != 60:
+        raise RuntimeError(f'{len(live.tones)} tones, {len(live.flashes)} flashes, events {live.events}')
+    offsets = [(v-a)/1e6 for v, a in zip(live.flashes, live.tones)]
+    p95 = sorted(map(abs, offsets))[56]
+    drift = statistics.median(offsets[-15:]) - statistics.median(offsets[:15])
+    print(f'AV 60 pulses: median {statistics.median(offsets):.1f} ms, '
+          f'p95 absolute {p95:.1f} ms, drift {drift:.1f} ms', flush=True)
+    if p95 > 75 or abs(drift) > 45 or max(map(abs, offsets)) > 150:
+        raise RuntimeError(f'AV sync failed: {offsets}')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('dist', type=Path)
     parser.add_argument('--seconds', type=int, default=0)
+    parser.add_argument('--sync', type=Path, help='PPTX created by make-media-fixture.mjs --sync')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        exercise(bind(args.dist.resolve()), Path(folder), args.seconds)
+        sdk = bind(args.dist.resolve())
+        exercise(sdk, Path(folder), args.seconds)
+        if args.sync:
+            check_sync(sdk, args.sync.resolve())

@@ -6,9 +6,9 @@ doc2obs adds local documents to OBS as a native source. The same C++ engine expo
 
 ## Install
 
-The example filename uses v0.2.1. Close OBS and download the package for your platform from [Releases](https://github.com/dinjufen/doc2obs/releases).
+The example filename uses v0.3.0. Close OBS and download the package for your platform from [Releases](https://github.com/dinjufen/doc2obs/releases).
 
-- **Windows x64, OBS 33** — Run `doc2obs-0.2.1-windows-x64-Setup.exe`. The installer writes to `%ProgramData%\obs-studio\plugins\doc2obs`. Use Windows Installed Apps to uninstall. If you previously installed the legacy layout, move the old `obs-plugins\64bit\doc2obs.dll` and `data\obs-plugins\doc2obs` out of your OBS directory first.
+- **Windows x64, OBS 33** — Run `doc2obs-0.3.0-windows-x64-Setup.exe`. The installer writes to `%ProgramData%\obs-studio\plugins\doc2obs`. Use Windows Installed Apps to uninstall. If you previously installed the legacy layout, move the old `obs-plugins\64bit\doc2obs.dll` and `data\obs-plugins\doc2obs` out of your OBS directory first.
 - **Portable Windows x64, OBS 33** — Extract the entire `doc2obs` folder from the portable ZIP into `plugins` under your portable OBS root. Remove that folder to uninstall.
 - **macOS arm64** — Extract the macOS ZIP. Copy `doc2obs.plugin` to `~/Library/Application Support/obs-studio/plugins/`. Delete that bundle to uninstall. The macOS build is ad hoc signed and has no Apple notarization.
 
@@ -21,6 +21,8 @@ In Sources, choose **+ → 本地文档 (doc2obs)**. Choose a file, output dimen
 - PDF pages are rendered as stills. DOC, DOCX, RTF and ODT use LibreOffice to paginate to PDF. Interactive media in these formats is unsupported.
 
 Starting in v0.3.0, OBS saves the page and animation step with the scene collection. The same file path restores that position. Selecting a different file uses its default page. Use **重新加载文档** in source properties to reload an edited or repaired file. Media playback time is not saved.
+
+OBS displays the newest frame after static slides. Newly converted documents mix audio on a sample clock in a local player. A warning identifies fallback to browser capture if the mixer cannot start. Existing `stage.html` bundles keep their original scripts. Open the source document again to use the new mixer.
 
 Use `DOC2H5_SOFFICE` and `DOC2H5_FFMPEG` to select binaries when needed. Fonts affect layout. Network media is disabled by default. Audio goes to the OBS source mixer. The source emits `document_media(string json)` with the event, object ID, page, type and playback time.
 
@@ -37,7 +39,12 @@ In v0.3.0, `doc_open_at` accepts a one-based page and a zero-based step. Existin
 
 ## Build and verify
 
-Both packaging jobs run `python scripts/test-stability.py dist` (use `python3` on macOS). This standard-library test exercises the C ABI with a corrupt file, early closes, two concurrent sessions on a 120-page PDF, navigation, thumbnails and full-size snapshots. Add `--seconds 360` for a six-minute run.
+Both packaging jobs run the checks below (use `python3` on macOS). This standard-library test exercises the C ABI with a corrupt file, early closes, two concurrent sessions on a 120-page PDF, navigation, thumbnails and full-size snapshots. Add `--seconds 360` for a six-minute run. With FFmpeg installed, the sync fixture adds 60 one-second flash and tone pairs to measure timestamp alignment and verify that a second session stays silent.
+
+```sh
+node scripts/make-media-fixture.mjs sync.pptx --sync
+python scripts/test-stability.py dist --sync sync.pptx
+```
 
 Use Node.js 24.12.0, CMake 3.28+, a native x64 MSVC or Apple Silicon Xcode toolchain and OBS 32.0.2 sources in `obs-studio/`. Initialize the pinned private submodule with `git submodule update --init`, or extract its matching source archive from `ci/` to `vendor/doc2h5/`.
 

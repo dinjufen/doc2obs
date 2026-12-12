@@ -1,4 +1,5 @@
 #include "doc2obs.h"
+#include "bundle.hpp"
 #include "include/cef_app.h"
 #include "include/cef_devtools_message_observer.h"
 #include "include/cef_parser.h"
@@ -9,6 +10,7 @@
 #include "mac-renderer.hpp"
 #endif
 #include <atomic>
+#include <cmath>
 #include "wire.hpp"
 #include <chrono>
 #include <thread>
@@ -43,6 +45,23 @@ class Bridge final : public CefV8Handler
     bool Execute(const CefString &, CefRefPtr<CefV8Value>, const CefV8ValueList &args, CefRefPtr<CefV8Value> &,
                  CefString &) override
     {
+        if (args.size() == 4 && args[0]->IsString() && args[0]->GetStringValue() == "pcm" && args[1]->IsArrayBuffer())
+        {
+            constexpr size_t bytes = 1024 * 2 * sizeof(float);
+            const double frame = args[2]->GetDoubleValue();
+            const double age = args[3]->GetDoubleValue() - frame / 48000.0;
+            if (args[1]->GetArrayBufferByteLength() != bytes || !std::isfinite(frame) || frame < 0 ||
+                frame > 9007199254740991.0 || !std::isfinite(age) || age < 0 || age > 1.0)
+                return false;
+            auto msg = CefProcessMessage::Create("doc2obs");
+            auto values = msg->GetArgumentList();
+            values->SetString(0, "pcm");
+            values->SetBinary(1, CefBinaryValue::Create(args[1]->GetArrayBufferData(), bytes));
+            values->SetDouble(2, frame);
+            values->SetDouble(3, double(wire::now()) - age * 1e9);
+            CefV8Context::GetCurrentContext()->GetFrame()->SendProcessMessage(PID_BROWSER, msg);
+            return true;
+        }
         if (args.size() != 2 || !args[0]->IsString() || !args[1]->IsString())
             return false;
         auto msg = CefProcessMessage::Create("doc2obs");
@@ -93,6 +112,8 @@ class Client final : public CefClient,
     bool ended = false, repaint = false, ready = false;
     int channels = 0, rate = 0, screenshotCall = 0;
     int64_t epochOffset;
+    std::atomic<bool> mixer{false};
+    uint64_t nextTime = 0, nextFrame = 0, remainder = 0;
     Client(int w, int h, int fps, int id, void *map, std::string url)
         : w(w), h(h), fps(fps), id(id), isPreview(id != 0), mapping(map), url(std::move(url))
     {
@@ -218,7 +239,7 @@ class Client final : public CefClient,
     }
     void OnAudioStreamPacket(CefRefPtr<CefBrowser>, const float **planes, int frames, int64_t pts) override
     {
-        if (isPreview || channels != 2)
+        if (isPreview || mixer || channels != 2)
             return;
         std::vector<float> block(size_t(frames) * 2);
         for (int i = 0; i < frames; i++)
@@ -245,6 +266,34 @@ class Client final : public CefClient,
             return true;
         auto args = msg->GetArgumentList();
         auto name = args->GetString(0).ToString();
+        if (name == "mixer" && !isPreview)
+        {
+            mixer = true;
+            return true;
+        }
+        if (name == "pcm" && mixer && !isPreview)
+        {
+            float samples[1024 * 2];
+            auto payload = args->GetBinary(1);
+            if (!payload || payload->GetData(samples, sizeof samples, 0) != sizeof samples)
+                return true;
+            const auto frame = uint64_t(args->GetDouble(2));
+            // Map the first sample to the video clock. Count samples between
+            // discontinuities so IPC scheduling jitter cannot stretch the mix.
+            const auto observed = uint64_t(args->GetDouble(3));
+            if (!nextTime || frame != nextFrame || observed > nextTime + 100000000ULL)
+            {
+                nextTime = std::max(observed, nextTime);
+                remainder = 0;
+            }
+            wire::Sound sound{1024, 2, 48000, nextTime};
+            nextFrame = frame + 1024;
+            remainder += 1024ULL * 1000000000;
+            nextTime += remainder / 48000;
+            remainder %= 48000;
+            packet('A', &sound, sizeof sound, samples, sizeof samples);
+            return true;
+        }
         auto value = args->GetString(1);
         if (name == "snapshot" && id)
         {
@@ -424,6 +473,8 @@ int main(int argc, char **argv)
     if (!CefInitialize(args, settings, app, nullptr))
         return 4;
 #endif
+    if (!bundle::mount(url))
+        return 6;
     CefRefPtr<Client> live = new Client(w, h, fps, 0, view, url), preview;
     if (!live->open())
         return 5;

@@ -11,20 +11,61 @@
     const page = owners.get(el) ?? Number(el.closest('[data-page]')?.dataset.page) + 1;
     send('media', {event:type, page, id:el.dataset.media ?? '', kind:el.localName, time:el.currentTime});
   }
+  let mix;
+  if (!preview && m.pages.some(p => /<(audio|video)\b/i.test(p.html))) {
+    // No local speaker output. PCM comes directly from
+    // the mixer's sample clock before browser output capture.
+    let ctx;
+    try {
+      ctx = new AudioContext({sampleRate:48000, sinkId:{type:'none'}});
+      await ctx.audioWorklet.addModule('./audio-worklet.js');
+      const node = new AudioWorkletNode(ctx,'document-mixer', {
+        channelCount:2, channelCountMode:'explicit'
+      });
+      node.connect(ctx.destination);
+      node.port.onmessage = ({data}) => {
+        window.doc2obsEvent('pcm',data.samples,data.frame,ctx.currentTime);
+      };
+      node.onprocessorerror = () => send('error','Document audio processor stopped');
+      const sources = new WeakMap();
+      mix = (el, playing) => {
+        let src = sources.get(el);
+        if (playing) {
+          if (!src) {
+            src = ctx.createMediaElementSource(el);
+            sources.set(el, src);
+          }
+          src.connect(node);
+          if (ctx.state === 'suspended') ctx.resume();
+        } else {
+          src?.disconnect();
+        }
+      };
+      send('mixer',true);
+    } catch (err) {
+      await ctx?.close();
+      send('warning','Using browser audio capture: ' + err);
+    }
+  }
   if (!preview) {
     for (const type of ['play','playing','pause','ended','seeking','seeked','error']) {
       document.addEventListener(type, e => {
         const el = e.target;
         if (!(el instanceof HTMLMediaElement)) return;
         owners.set(el,Number(el.closest('[data-page]')?.dataset.page) + 1);
-        if (type === 'play') active.add(el);
-        if (type === 'ended') active.delete(el);
+        if (type === 'error' && el.error) send('warning', el.error.message);
+        if (type === 'play') {
+          active.add(el);
+          mix?.(el, true);
+        }
+        if (type === 'ended' || type === 'pause' || type === 'error') mix?.(el,false);
+        if (type === 'ended' || type === 'error') active.delete(el);
         event(el,type);
       },true);
     }
     new MutationObserver(() => {
       for (const el of active) if (!el.isConnected) {
-        el.pause(); event(el,'stopped'); active.delete(el);
+        el.pause(); mix?.(el,false); event(el,'stopped'); active.delete(el);
       }
     }).observe(document.body,{childList:true,subtree:true});
   }

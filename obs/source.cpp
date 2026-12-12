@@ -154,6 +154,9 @@ static void hotkey(void *data, obs_hotkey_id, obs_hotkey_t *key, bool pressed)
 static void *create(obs_data_t *d, obs_source_t *source)
 {
     auto *s = new Source(source);
+    // Static slides generate no frames. Do not queue that idle interval
+    // ahead of the next animation or movie while PCM is already live.
+    obs_source_set_async_unbuffered(source, true);
     signal_handler_add(obs_source_get_signal_handler(source), "void document_media(string json)");
     obs_hotkey_register_source(source, "doc2obs.next", "文档下一步", hotkey, s);
     obs_hotkey_register_source(source, "doc2obs.prev", "文档上一步", hotkey, s);
