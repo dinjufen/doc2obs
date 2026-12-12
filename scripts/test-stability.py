@@ -250,6 +250,12 @@ def check_sync(sdk, file):
         print('First/last video minus audio (ms):',
               round((live.flashes[0]-live.tones[0])/1e6, 1),
               round((live.flashes[-1]-live.tones[-1])/1e6, 1), flush=True)
+    if live.tones and live.flashes:
+        span = (live.tones[-1] - live.tones[0]) / 1e9
+        video_span = (live.flashes[-1] - live.flashes[0]) / 1e9
+        print(f'Pulse span: sound {span:.3f}s video {video_span:.3f}s', flush=True)
+        if abs(span - 59) > .25 or abs(video_span - 59) > .25:
+            raise RuntimeError('Playback speed outside the real-time tolerance')
     if live.invalid or 'error' in live.events or len(live.tones) != 60 or len(live.flashes) != 60:
         raise RuntimeError(f'{len(live.tones)} tones, {len(live.flashes)} flashes, events {live.events}')
     offsets = [(v-a)/1e6 for v, a in zip(live.flashes, live.tones)]

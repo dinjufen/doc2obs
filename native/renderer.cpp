@@ -83,6 +83,10 @@ class App final : public CefApp, public CefRenderProcessHandler
     {
         cmd->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
         cmd->AppendSwitch("disable-background-networking");
+        // An off-screen presentation is live even when no window is visible.
+        cmd->AppendSwitch("disable-background-timer-throttling");
+        cmd->AppendSwitch("disable-renderer-backgrounding");
+        cmd->AppendSwitch("disable-backgrounding-occluded-windows");
         cmd->AppendSwitch("disable-gpu"); // CPU off-screen frames are shared with native callers.
     }
     void OnContextCreated(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefV8Context> ctx) override
