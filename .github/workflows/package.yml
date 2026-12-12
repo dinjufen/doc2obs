@@ -1,0 +1,85 @@
+name: Package doc2obs
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/dual-platform]
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-2022
+          - platform: macos-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-studio
+          ref: 32.0.2
+          path: obs-studio
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.12.0
+      - name: Build converter from pinned sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev=$(git rev-parse HEAD:vendor/doc2h5)
+          mkdir -p vendor/doc2h5
+          tar -xzf "ci/doc2h5-$rev.tar.gz" -C vendor/doc2h5
+          npm ci
+          npm run setup
+          node scripts/bundle.mjs stage/runtime
+          node vendor/doc2h5/test/fixtures/build-fixtures.mjs
+      - name: Prepare OBS and CEF
+        run: python scripts/build-deps.py
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: ./scripts/build-windows.ps1
+      - name: Package Apple Silicon
+        if: runner.os == 'macOS'
+        run: bash scripts/build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish both platforms together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd release
+          base="doc2obs-${TAG#v}"
+          assets=("$base-windows-x64-Setup.exe" "$base-windows-x64-portable.zip" "$base-macos-arm64.zip")
+          sha256sum "${assets[@]}" > SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${assets[@]}" SHA256SUMS
