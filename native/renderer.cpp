@@ -454,10 +454,12 @@ int main(int argc, char **argv)
         CefScopedSandboxContext sandbox;
         if (!sandbox.Initialize(argc, argv) || !loader.LoadInHelper())
             return 1;
+        PlaybackActivity activity;
         return CefExecuteProcess(args, new App, nullptr);
     }
     if (argc != 7 || !loader.LoadInMain())
         return 2;
+    PlaybackActivity activity;
     [DocumentApplication sharedApplication];
     CefSettings settings;
     settings.windowless_rendering_enabled = true;

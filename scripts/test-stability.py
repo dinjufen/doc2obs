@@ -238,6 +238,9 @@ def check_sync(sdk, file):
             elapsed = time.monotonic() - start
             done = 'ended' in live.events or 'error' in live.events
             if done or elapsed >= report:
+                if live.tones and live.flashes:
+                    print('Latest onset delta (ms):', round((live.flashes[-1]-live.tones[-1])/1e6, 1),
+                          'audio elapsed (s):', round((live.tones[-1]-live.tones[0])/1e9, 2), flush=True)
                 print(f'{elapsed:.1f}s: {a.frames} frames, {len(live.tones)} tones, '
                       f'{len(live.flashes)} flashes, events {live.events}', flush=True)
                 report += 15

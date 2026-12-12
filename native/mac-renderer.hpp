@@ -9,6 +9,26 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+// CEF and its helpers have no visible window. Keep macOS from coalescing
+// their media timers during an active off-screen session. Allow system sleep.
+class PlaybackActivity
+{
+    id token;
+  public:
+    PlaybackActivity()
+    {
+        @autoreleasepool {
+            token = [[NSProcessInfo processInfo]
+                beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+                                  reason:@"Rendering a live document"];
+        }
+    }
+    ~PlaybackActivity()
+    {
+        @autoreleasepool { [[NSProcessInfo processInfo] endActivity:token]; }
+    }
+};
+
 @interface DocumentApplication : NSApplication <CefAppProtocol>
 @property(nonatomic, assign, getter=isHandlingSendEvent) BOOL handlingSendEvent;
 @end

@@ -19,7 +19,7 @@
     try {
       // The macOS silent sink can run below real time with small buffers.
       // The worklet emits silent output, so the default sink only supplies the clock.
-      const sink = navigator.platform.startsWith('Mac') ? {latencyHint:0.02} : {sinkId:{type:'none'}};
+      const sink = navigator.platform.startsWith('Mac') ? {latencyHint:0.04} : {sinkId:{type:'none'}};
       ctx = new AudioContext({sampleRate:48000, ...sink});
       await ctx.audioWorklet.addModule('./audio-worklet.js');
       const node = new AudioWorkletNode(ctx,'document-mixer', {
